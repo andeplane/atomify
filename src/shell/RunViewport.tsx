@@ -12,6 +12,65 @@ import { CompressIcon, ExpandIcon, PlayIcon, StopIcon } from "./icons";
 import { MONO } from "./ui";
 import { useViewportFullscreen } from "./useViewportFullscreen";
 
+function MissingFrame({ meta }: { meta: RunMeta | null }) {
+  const ui = useShellUI();
+  return (
+    <div
+      data-testid="run-placeholder"
+      style={{
+        position: "absolute",
+        inset: 0,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 14,
+        backgroundImage:
+          "radial-gradient(circle at 50% 40%, var(--viewport-glow), transparent 60%)",
+      }}
+    >
+      <div
+        style={{
+          fontSize: 14,
+          fontWeight: 700,
+          color: "var(--media-text)",
+        }}
+      >
+        No frame was captured for this run
+      </div>
+      <div style={{ fontSize: 12.5, color: "var(--media-text-3)" }}>
+        Trajectories aren't replayed yet — run again to watch it live.
+      </div>
+      {meta?.inputScript && !meta.continuationOf && !meta.replayOf && (
+        <button
+          data-testid="run-again"
+          disabled={!ui.engineReady}
+          onClick={() => void ui.runAgain(meta.inputScript, meta.vars ?? {})}
+          className="shell-primary-hover"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "9px 16px",
+            borderRadius: "var(--radius)",
+            border: "none",
+            background: "var(--accent)",
+            color: "var(--on-accent)",
+            fontWeight: 700,
+            fontSize: 13,
+            cursor: ui.engineReady ? "pointer" : "not-allowed",
+            opacity: ui.engineReady ? 1 : 0.6,
+            fontFamily: "inherit",
+          }}
+        >
+          <PlayIcon />
+          Run again
+        </button>
+      )}
+    </div>
+  );
+}
+
 const RunViewport = ({
   live,
   viewStructure,
@@ -76,61 +135,7 @@ const RunViewport = ({
           }}
         />
       ) : (
-        <div
-          data-testid="run-placeholder"
-          style={{
-            position: "absolute",
-            inset: 0,
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 14,
-            backgroundImage:
-              "radial-gradient(circle at 50% 40%, var(--viewport-glow), transparent 60%)",
-          }}
-        >
-          <div
-            style={{
-              fontSize: 14,
-              fontWeight: 700,
-              color: "var(--media-text)",
-            }}
-          >
-            No frame was captured for this run
-          </div>
-          <div style={{ fontSize: 12.5, color: "var(--media-text-3)" }}>
-            Trajectories aren't replayed yet — run again to watch it live.
-          </div>
-          {meta?.inputScript && !meta.continuationOf && !meta.replayOf && (
-            <button
-              data-testid="run-again"
-              disabled={!ui.engineReady}
-              onClick={() =>
-                void ui.runAgain(meta.inputScript, meta.vars ?? {})
-              }
-              className="shell-primary-hover"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 8,
-                padding: "9px 16px",
-                borderRadius: "var(--radius)",
-                border: "none",
-                background: "var(--accent)",
-                color: "var(--on-accent)",
-                fontWeight: 700,
-                fontSize: 13,
-                cursor: ui.engineReady ? "pointer" : "not-allowed",
-                opacity: ui.engineReady ? 1 : 0.6,
-                fontFamily: "inherit",
-              }}
-            >
-              <PlayIcon />
-              Run again
-            </button>
-          )}
-        </div>
+        <MissingFrame meta={meta} />
       )}
       {/* Script overlay */}
       <div

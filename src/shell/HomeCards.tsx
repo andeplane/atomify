@@ -3,7 +3,7 @@
  * run status / last frame), recent-project cards and example cards.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useStoreActions, useStoreState } from "../hooks";
 import type { Example } from "../hooks/useExamples";
 import { PROJECT_COLORS, type ProjectMeta } from "../storage";
@@ -18,6 +18,63 @@ export const cardBase = {
   background: "var(--surface)",
   boxShadow: "var(--shadow)",
 } as const;
+
+function useContinueFrame(continueProject: ProjectMeta) {
+  const readFileRaw = useStoreActions(
+    (actions) => actions.projects.readFileRaw,
+  );
+  const listFiles = useStoreActions((actions) => actions.projects.listFiles);
+  const [frameUrl, setFrameUrl] = useState<string | null>(null);
+
+  const readLatestFrame = useCallback(
+    async (dirName: string) => {
+      const runs = await listFiles({ subdir: "runs", dirName });
+      const runDirs = runs
+        .filter((entry) => entry.type === "directory")
+        .map((entry) => entry.path.slice("runs/".length))
+        .sort()
+        .reverse();
+      for (const runId of runDirs.slice(0, 3)) {
+        const frame = await readFileRaw({
+          path: `runs/${runId}/.atomify/frame.png`,
+          dirName,
+        });
+
+        if (frame instanceof Uint8Array && frame.length > 0) return frame;
+      }
+      return null;
+    },
+    [listFiles, readFileRaw],
+  );
+
+  // Last run's frame.png for the continue card (ADR-003 §2); gradient
+  // fallback when absent.
+  useEffect(() => {
+    let mounted = true;
+    let objectUrl: string | null = null;
+    async function loadFrame() {
+      if (!continueProject) return;
+      const frame = await readLatestFrame(continueProject.dirName);
+      if (!mounted) return;
+      if (frame) {
+        const bytes = new Uint8Array(frame);
+        objectUrl = URL.createObjectURL(
+          new Blob([bytes.buffer], { type: "image/png" }),
+        );
+      }
+      setFrameUrl(objectUrl);
+    }
+    void loadFrame().catch(() => {});
+    return () => {
+      mounted = false;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [continueProject, readLatestFrame]);
+
+  return frameUrl;
+}
 
 export const ContinueCard = ({
   continueProject,
@@ -34,56 +91,7 @@ export const ContinueCard = ({
   const openProject = useStoreActions(
     (actions) => actions.projects.openProject,
   );
-  const readFileRaw = useStoreActions(
-    (actions) => actions.projects.readFileRaw,
-  );
-  const listFiles = useStoreActions((actions) => actions.projects.listFiles);
-  const [frameUrl, setFrameUrl] = useState<string | null>(null);
-
-  // Last run's frame.png for the continue card (ADR-003 §2); gradient
-  // fallback when absent.
-  useEffect(() => {
-    let mounted = true;
-    let objectUrl: string | null = null;
-    (async () => {
-      if (!continueProject) {
-        return;
-      }
-      const dirName = continueProject.dirName;
-      const runs = await listFiles({ subdir: "runs", dirName });
-      const runDirs = runs
-        .filter((entry) => entry.type === "directory")
-        .map((entry) => entry.path.slice("runs/".length))
-        .sort()
-        .reverse();
-      for (const runId of runDirs.slice(0, 3)) {
-        const frame = await readFileRaw({
-          path: `runs/${runId}/.atomify/frame.png`,
-          dirName,
-        });
-        if (frame instanceof Uint8Array && frame.length > 0) {
-          const bytes = new Uint8Array(frame);
-          objectUrl = URL.createObjectURL(
-            new Blob([bytes.buffer as ArrayBuffer], { type: "image/png" }),
-          );
-          if (mounted) {
-            setFrameUrl(objectUrl);
-          }
-          return;
-        }
-      }
-      if (mounted) {
-        setFrameUrl(null);
-      }
-    })().catch(() => {});
-    return () => {
-      mounted = false;
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-      }
-    };
-  }, [continueProject, listFiles, readFileRaw]);
-
+  const frameUrl = useContinueFrame(continueProject);
   const continueRunning =
     continueProject !== undefined &&
     activeRun?.dirName === continueProject.dirName;

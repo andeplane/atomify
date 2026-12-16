@@ -20,9 +20,7 @@ void loader.init().then((monaco) => {
   registerLammpsLanguage(monaco);
 });
 
-const EditorScreen = ({ filePath }: { filePath: string }) => {
-  const active = useStoreState((state) => state.projects.active);
-  const theme = useStoreState((state) => state.settings.theme);
+function useEditorFile(filePath: string) {
   const saveState = useStoreState(
     (state) => state.projects.saveStates[filePath],
   );
@@ -33,15 +31,10 @@ const EditorScreen = ({ filePath }: { filePath: string }) => {
   const flushPendingSaves = useStoreActions(
     (actions) => actions.projects.flushPendingSaves,
   );
-  const setScreen = useStoreActions((actions) => actions.projects.setScreen);
-
   const [content, setContent] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const readOnly = filePath.startsWith("runs/");
-  const snapshotRun = readOnly ? filePath.split("/")[1] : undefined;
-  const isScript = isScriptFile(filePath, active?.meta.inputScript);
-
   useEffect(() => {
     let mounted = true;
     setContent(null);
@@ -79,13 +72,6 @@ const EditorScreen = ({ filePath }: { filePath: string }) => {
   // Monaco's command closure is registered once; route it through a ref.
   const saveRef = useRef(save);
   saveRef.current = save;
-
-  if (!active) {
-    return null;
-  }
-
-  const backToFiles = () =>
-    setScreen({ name: "project", dirName: active.meta.dirName, tab: "files" });
 
   const saveIndicator =
     saveState === "saving" ? (
@@ -125,6 +111,40 @@ const EditorScreen = ({ filePath }: { filePath: string }) => {
         Saved
       </span>
     );
+
+  return {
+    content,
+    loadError,
+    readOnly,
+    save,
+    saveRef,
+    saveIndicator,
+    onChange,
+  };
+}
+const EditorScreen = ({ filePath }: { filePath: string }) => {
+  const active = useStoreState((state) => state.projects.active);
+  const theme = useStoreState((state) => state.settings.theme);
+  const setScreen = useStoreActions((actions) => actions.projects.setScreen);
+
+  const {
+    content,
+    loadError,
+    readOnly,
+    save,
+    saveRef,
+    saveIndicator,
+    onChange,
+  } = useEditorFile(filePath);
+  const snapshotRun = readOnly ? filePath.split("/")[1] : undefined;
+  const isScript = isScriptFile(filePath, active?.meta.inputScript);
+
+  if (!active) {
+    return null;
+  }
+
+  const backToFiles = () =>
+    setScreen({ name: "project", dirName: active.meta.dirName, tab: "files" });
 
   return (
     <div
