@@ -20,6 +20,8 @@ import {
  */
 import { LammpsAdapter } from "./lammpsAdapter";
 import { frameTransferables, type EngineFrame } from "./engineFrame";
+import { heapView, XYZ_COMPONENTS, BOX_MATRIX_ELEMENTS } from "./heap";
+import { snapshotWorkdir } from "./workdir";
 import { FrameGate } from "./frameGate";
 import {
   LAMMPS_JS_VERSION,
@@ -109,50 +111,6 @@ ctx.addEventListener("unhandledrejection", (e: PromiseRejectionEvent) => {
   }
 });
 
-/**
- * Read every file under `dir` (recursively) out of the wasm FS. MEMFS reads
- * are pure JS — they never call into compiled wasm — so unlike the deferred
- * native calls above this is safe even while the module is asyncify-suspended
- * mid-run. Files above maxBytes are reported in `skipped` instead of read
- * (the mid-run throttle passes a cap; the end-of-run snapshot passes none).
- */
-function snapshotWorkdir(dir: string, maxBytes?: number) {
-  const files: { path: string; bytes: ArrayBuffer }[] = [];
-  const skipped: { path: string; size: number }[] = [];
-  if (!module || !module.FS.analyzePath(dir).exists) {
-    return { files, skipped };
-  }
-  const base = dir.replace(/\/+$/, "");
-  const walk = (current: string) => {
-    for (const entry of module!.FS.readdir(current)) {
-      if (entry === "." || entry === "..") continue;
-      const fullPath = `${current}/${entry}`;
-      const stat = module!.FS.stat(fullPath);
-      if (module!.FS.isDir(stat.mode)) {
-        walk(fullPath);
-        continue;
-      }
-      const relative = fullPath.slice(base.length + 1);
-      if (maxBytes !== undefined && stat.size > maxBytes) {
-        skipped.push({ path: relative, size: stat.size });
-        continue;
-      }
-      // Without an encoding option Emscripten returns the raw bytes; the
-      // declared type only covers the utf8 overload.
-      const data = module!.FS.readFile(fullPath) as unknown as
-        | Uint8Array
-        | string;
-      const bytes =
-        typeof data === "string"
-          ? new TextEncoder().encode(data)
-          : new Uint8Array(data); // copy: heap subarrays must not be transferred
-      files.push({ path: relative, bytes: bytes.buffer as ArrayBuffer });
-    }
-  };
-  walk(base);
-  return { files, skipped };
-}
-
 /** mkdir -p: create every missing parent, ignoring "already exists". */
 function mkdirp(path: string) {
   if (!module) return;
@@ -190,45 +148,39 @@ function streamStep(force = false) {
   const particles: ParticleSnapshot = native.syncParticlesWrapped();
   const count = particles.count;
 
-  const posBase = particles.positions.ptr / 4;
-  const positions = new Float32Array(
-    module.HEAPF32.subarray(posBase, posBase + 3 * count),
-  );
-  const typeBase = particles.types.ptr / 4;
-  const types = new Int32Array(
-    module.HEAP32.subarray(typeBase, typeBase + count),
-  );
-  const idBase = particles.ids.ptr / 4;
-  const ids = new Int32Array(module.HEAP32.subarray(idBase, idBase + count));
+  const positions = heapView(
+    module.HEAPF32,
+    particles.positions,
+    XYZ_COMPONENTS * count,
+  ).slice();
+  const types = heapView(module.HEAP32, particles.types, count).slice();
+  const ids = heapView(module.HEAP32, particles.ids, count).slice();
 
   // Bonds: topology + neighborlist-distance derived. Built per synced step by
   // fix js/async (needs setBuildNeighborlist / setBondDistance), so this must
   // run here in the safe step window. count is 0 for non-molecular sims.
   const bonds: BondSnapshot = native.syncBondsWrapped();
   const bondCount = bonds.count;
-  const firstBase = bonds.first.ptr / 4;
-  const bondFirst = new Float32Array(
-    module.HEAPF32.subarray(firstBase, firstBase + 3 * bondCount),
-  );
-  const secondBase = bonds.second.ptr / 4;
-  const bondSecond = new Float32Array(
-    module.HEAPF32.subarray(secondBase, secondBase + 3 * bondCount),
-  );
+  const endpointSize = XYZ_COMPONENTS * bondCount;
+  const bondFirst = heapView(module.HEAPF32, bonds.first, endpointSize).slice();
+  const bondSecond = heapView(
+    module.HEAPF32,
+    bonds.second,
+    endpointSize,
+  ).slice();
 
   const box: BoxSnapshot = native.syncSimulationBox();
-  const matrixBase = box.matrix.ptr / 4;
-  const boxMatrix = new Float32Array(
-    module.HEAPF32.subarray(matrixBase, matrixBase + 9),
-  );
-  const originBase = box.origin.ptr / 4;
-  const origin = new Float32Array(
-    module.HEAPF32.subarray(originBase, originBase + 3),
-  );
+  const boxMatrix = heapView(
+    module.HEAPF32,
+    box.matrix,
+    BOX_MATRIX_ELEMENTS,
+  ).slice();
+  const origin = heapView(module.HEAPF32, box.origin, XYZ_COMPONENTS).slice();
 
   // Computes / fixes / variables (+ per-atom coloring data). Also runs inside
   // this safe step window, since it invokes computes and reads the heap.
   const { modifiers, perAtom, radii, groups } = adapter
-    ? adapter.snapshotModifiers(perAtomTarget, count)
+    ? adapter.modifiers.snapshotModifiers(perAtomTarget, count)
     : {
         modifiers: [],
         perAtom: null,
@@ -249,7 +201,7 @@ function streamStep(force = false) {
     boxMatrix,
     origin,
     dimension: box.dimension,
-    unitStyle: adapter?.getUnitStyle(),
+    unitStyle: adapter?.modifiers.getUnitStyle(),
     runMode: native.getRunMode(),
     runStepsDone: native.getRunStepsDone(),
     runStepsTotal: native.getRunStepsTotal(),
@@ -270,9 +222,9 @@ function streamStep(force = false) {
  * variant so Vite can resolve each as a static asset; `@vite-ignore` keeps it
  * from bundling/splitting the giant module itself.
  */
-async function fetchModule(variant: EngineVariant) {
+async function fetchModule({ multithreaded }: { multithreaded: boolean }) {
   const moduleUrl: string = (
-    variant === "threaded"
+    multithreaded
       ? ((await import("lammps.js/wasm-atomify?url")) as { default: string })
       : ((await import("lammps.js/wasm-atomify-serial?url")) as {
           default: string;
@@ -302,12 +254,14 @@ async function load(variant: EngineVariant) {
       const info = module.FS.readFile(GROUP_INFO_FILE, { encoding: "utf8" });
       module.FS.writeFile(
         GROUP_VARIABLE_FILE,
-        adapter.prepareGroupVariables(parseLammpsGroups(String(info))),
+        adapter.modifiers.prepareGroupVariables(
+          parseLammpsGroups(String(info)),
+        ),
       );
       if (!marker.before) return;
       text = marker.before;
     }
-    adapter?.observeOutput(text);
+    adapter?.modifiers.observeOutput(text);
     post({ type: "printed", text });
   };
 
@@ -320,7 +274,8 @@ async function load(variant: EngineVariant) {
   // (net::ERR_CACHE_WRITE_FAILURE), aborting the module. With the Blob, every
   // pthread instantiates from the in-memory blob URL — no per-worker fetch.
   // The serial build spawns no pthreads and ignores it.
-  const { blob, createModule } = await fetchModule(variant);
+  const options = { multithreaded: variant === "threaded" };
+  const { blob, createModule } = await fetchModule(options);
 
   module = (await createModule({
     print: printLine,
@@ -328,9 +283,7 @@ async function load(variant: EngineVariant) {
     mainScriptUrlOrBlob: blob,
   })) as LammpsModule;
   native = new module.LAMMPSWeb();
-  adapter = new LammpsAdapter(module, native, {
-    multithreaded: variant === "threaded",
-  });
+  adapter = new LammpsAdapter(module, native, options);
   // Start the Kokkos runtime (threaded build) once, here in the worker where
   // the pthread handshake can block. Startup args are constant for the module's life;
   // per-simulation acceleration is decided by the script (see utils/kokkos.ts).
@@ -339,142 +292,128 @@ async function load(variant: EngineVariant) {
   postReady();
 }
 
-ctx.onmessage = async (ev: MessageEvent<WorkerCommand>) => {
-  const cmd = ev.data;
+function startRun() {
+  // Kokkos is running. Reset the box and atoms only on subsequent runs.
+  if (hasStartedARun) adapter?.reset();
+  hasStartedARun = true;
+  adapter?.setStepListener(streamStep);
+}
+
+type Command<K extends WorkerCommand["type"]> = Extract<
+  WorkerCommand,
+  { type: K }
+>;
+
+async function runFile({ path, requestId }: Command<"runFile">) {
+  runActive = true;
+  let runError = "";
+  try {
+    if (!adapter) return;
+    await adapter.runFile(path);
+    // run 0 does not invoke the per-step callback. Capture the initialized
+    // structure after WASM unwinds. The proxy needs it before runFinished.
+    if (!adapter.getErrorMessage()) streamStep(true);
+  } catch (error) {
+    runError = error instanceof Error ? error.message : String(error);
+    post({ type: "error", message: runError });
+  } finally {
+    runActive = false;
+    // Always settle the proxy, including missing-engine and exception paths.
+    // Apply late native commands and send any parked frame before the reply.
+    flushDeferredNativeCalls();
+    frames.flush();
+    post({
+      type: "runFinished",
+      requestId,
+      error:
+        runError ||
+        (adapter ? adapter.getErrorMessage() : "LAMMPS module not loaded"),
+    });
+  }
+}
+
+function replyWithSnapshot({
+  dir,
+  maxBytes,
+  requestId,
+}: Command<"snapshotWorkdir">) {
+  try {
+    const { files, skipped } = snapshotWorkdir(module?.FS, dir, maxBytes);
+    post(
+      { type: "workdirSnapshot", requestId, files, skipped },
+      files.map((file) => file.bytes),
+    );
+  } catch (error) {
+    // Even an allocation failure must release the proxy's pending promise.
+    post({ type: "workdirSnapshot", requestId, files: [], skipped: [] });
+    const message = error instanceof Error ? error.message : String(error);
+    post({ type: "error", message: `snapshotWorkdir failed: ${message}` });
+  }
+}
+
+function writeFile({ path, content }: Command<"writeFile">) {
+  if (!module) return;
+  const slash = path.lastIndexOf("/");
+  if (slash > 0) mkdirp(path.slice(0, slash));
+  module.FS.writeFile(path, content);
+}
+
+/** The remaining commands call compiled code and must use a safe window. */
+function applyNativeCommand(
+  cmd: Command<
+    | "setSyncFrequency"
+    | "setBuildNeighborlist"
+    | "setBondDistance"
+    | "clearBondDistances"
+    | "runCommand"
+  >,
+) {
+  switch (cmd.type) {
+    case "setSyncFrequency":
+      return adapter?.setSyncFrequency(cmd.every);
+    case "setBuildNeighborlist":
+      return native?.setBuildNeighborlist(cmd.build);
+    case "setBondDistance":
+      return native?.setBondDistance(cmd.type1, cmd.type2, cmd.distance);
+    case "clearBondDistances":
+      return native?.clearBondDistances();
+    case "runCommand":
+      return native?.runCommand(cmd.command);
+  }
+}
+
+async function receiveCommand({ data: cmd }: MessageEvent<WorkerCommand>) {
   try {
     switch (cmd.type) {
       case "load":
-        await load(cmd.variant);
-        break;
+        return await load(cmd.variant);
       case "writeFile":
-        if (module) {
-          const slash = cmd.path.lastIndexOf("/");
-          if (slash > 0) mkdirp(cmd.path.slice(0, slash));
-          module.FS.writeFile(cmd.path, cmd.content);
-        }
-        break;
+        return writeFile(cmd);
       case "mkdir":
-        mkdirp(cmd.path);
-        break;
+        return mkdirp(cmd.path);
       case "chdir":
-        if (module) {
-          mkdirp(cmd.path);
-          module.FS.chdir(cmd.path);
-        }
-        break;
+        mkdirp(cmd.path);
+        return module?.FS.chdir(cmd.path);
       case "start":
-        // Kokkos is already running. The first run starts from the freshly
-        // loaded module; every later run must reset LAMMPS state with `clear`
-        // so a new script doesn't collide with the previous run's box/atoms.
-        if (hasStartedARun) {
-          adapter?.reset();
-        }
-        hasStartedARun = true;
-        adapter?.setStepListener(streamStep);
-        break;
-      case "runFile": {
-        // Always answer with runFinished (even on throw) so the proxy's
-        // runFile promise — and the run pipeline's `await lammps.runFile` —
-        // can never strand if something on the run path unexpectedly rejects.
-        const { requestId } = cmd;
-        runActive = true;
-        let runError = "";
-        try {
-          if (adapter) {
-            await adapter.runFile(cmd.path);
-            // run 0 does not invoke the per-step callback. Capture the final
-            // initialized structure now, after WASM has finished unwinding.
-            // Forced past the frame gate: the store reads this frame right
-            // after runFinished, which must not wait on an ack.
-            if (!adapter.getErrorMessage()) streamStep(true);
-          }
-        } catch (error) {
-          runError = error instanceof Error ? error.message : String(error);
-          post({ type: "error", message: runError });
-        } finally {
-          runActive = false;
-          // Run is over (wasm no longer suspended): apply commands that
-          // arrived after the last step callback.
-          flushDeferredNativeCalls();
-          // A stopped or failed run streams no final frame; deliver the last
-          // synced one if the gate skipped it, so it lands before runFinished.
-          frames.flush();
-          post({
-            type: "runFinished",
-            requestId,
-            error:
-              runError ||
-              (adapter
-                ? adapter.getErrorMessage()
-                : "LAMMPS module not loaded"),
-          });
-        }
-        break;
-      }
+        return startRun();
+      case "runFile":
+        return await runFile(cmd);
       case "cancel":
-        adapter?.cancel();
-        break;
+        return adapter?.cancel();
       case "pause":
-        // Read by the adapter's between-step wait loop; plain JS state, so
-        // safe to apply while the module is suspended.
-        adapter?.setPaused(cmd.paused);
-        break;
+        // Plain JS state. The wait loop must see this even while suspended.
+        return adapter?.setPaused(cmd.paused);
       case "frameAck":
-        frames.ack();
-        break;
-      case "setSyncFrequency":
-        callNativeSafely(() => adapter?.setSyncFrequency(cmd.every));
-        break;
-      case "setBuildNeighborlist":
-        callNativeSafely(() => adapter?.setBuildNeighborlist(cmd.build));
-        break;
-      case "setBondDistance":
-        callNativeSafely(() =>
-          adapter?.setBondDistance(cmd.type1, cmd.type2, cmd.distance),
-        );
-        break;
-      case "clearBondDistances":
-        callNativeSafely(() => adapter?.clearBondDistances());
-        break;
+        return frames.ack();
       case "setPerAtomModifier":
         perAtomTarget = cmd.name
           ? { category: cmd.category, name: cmd.name }
           : null;
-        break;
-      case "runCommand":
-        callNativeSafely(() => adapter?.runCommand(cmd.command));
-        break;
-      case "snapshotWorkdir": {
-        // Always reply — a throw mid-walk (huge dump allocation, bad FS
-        // entry) must not strand the proxy's pending promise, or the run
-        // pipeline waits forever and no further runs can start.
-        try {
-          const { files, skipped } = snapshotWorkdir(cmd.dir, cmd.maxBytes);
-          post(
-            {
-              type: "workdirSnapshot",
-              requestId: cmd.requestId,
-              files,
-              skipped,
-            },
-            files.map((file) => file.bytes),
-          );
-        } catch (error) {
-          post({
-            type: "workdirSnapshot",
-            requestId: cmd.requestId,
-            files: [],
-            skipped: [],
-          });
-          post({
-            type: "error",
-            message: `snapshotWorkdir failed: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          });
-        }
-        break;
-      }
+        return;
+      case "snapshotWorkdir":
+        return replyWithSnapshot(cmd);
+      default:
+        callNativeSafely(() => applyNativeCommand(cmd));
     }
   } catch (error) {
     post({
@@ -482,4 +421,6 @@ ctx.onmessage = async (ev: MessageEvent<WorkerCommand>) => {
       message: error instanceof Error ? error.message : String(error),
     });
   }
-};
+}
+
+ctx.onmessage = receiveCommand;

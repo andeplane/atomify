@@ -44,7 +44,7 @@ import {
   prepareGroupInspection,
   splitGroupReady,
 } from "./utils/lammpsGroups";
-import { parseBond } from "./utils/parsers";
+import { atomifyCommands, parseBond } from "./utils/parsers";
 
 interface ExampleFile {
   fileName: string;
@@ -57,6 +57,12 @@ interface Example {
   files: ExampleFile[];
 }
 
+const MS_PER_SECOND = 1000;
+const STOP_GRACE_SECONDS = 90;
+const MAX_STEP_ERRORS = 5;
+const OUTPUT_TAIL_LINES = 8;
+const LOAD_TIMEOUT_MS = 180_000;
+const RELOAD_TIMEOUT_MS = 120_000;
 const EXAMPLES_DIR = join(process.cwd(), "public", "examples");
 const MAX_SECONDS = Number(process.env.EXAMPLES_MAX_SECONDS ?? 120);
 const MAX_RUN = Number(process.env.EXAMPLES_MAX_RUN ?? 1000);
@@ -65,7 +71,7 @@ const SERIAL = process.env.EXAMPLES_ENGINE === "serial";
 const createModule = SERIAL ? createSerialModule : createThreadedModule;
 // Beyond the budget the Stop path needs a synced step to act on; a script
 // stuck in one long command never reaches one, so give up on it eventually.
-const HARD_TIMEOUT_MS = (MAX_SECONDS + 90) * 1000;
+const HARD_TIMEOUT_MS = (MAX_SECONDS + STOP_GRACE_SECONDS) * MS_PER_SECOND;
 
 const examples: Example[] = (
   JSON.parse(readFileSync(join(EXAMPLES_DIR, "examples.json"), "utf8")) as {
@@ -85,8 +91,10 @@ function capRunLengths(content: string): string {
 /** Same transforms as the store's syncFilesWasm. */
 function prepareFile(
   content: string,
-  isMainScript: boolean,
-  kokkosOptIn: boolean,
+  {
+    isMainScript,
+    kokkosOptIn,
+  }: { isMainScript: boolean; kokkosOptIn: boolean },
 ): string {
   const styled =
     kokkosOptIn || SERIAL
@@ -104,31 +112,67 @@ interface Engine {
   hasRun: boolean;
 }
 
+function recordOutput(
+  engine: Engine | undefined,
+  output: string[],
+  line: string,
+) {
+  let text = line;
+  if (process.env.EXAMPLES_DEBUG) console.log("LMP>", text);
+  const marker = splitGroupReady(text);
+  if (marker.ready && engine) {
+    const info = engine.module.FS.readFile(GROUP_INFO_FILE, {
+      encoding: "utf8",
+    });
+    engine.module.FS.writeFile(
+      GROUP_VARIABLE_FILE,
+      engine.adapter.modifiers.prepareGroupVariables(
+        parseLammpsGroups(String(info)),
+      ),
+    );
+    if (!marker.before) return;
+    text = marker.before;
+  }
+  engine?.adapter.modifiers.observeOutput(text);
+  output.push(text);
+}
+
+function checkRunStats(native: LAMMPSWeb) {
+  native.getCurrentStep();
+  native.getRunMode();
+  native.getRunStepsDone();
+  native.getRunStepsTotal();
+  native.getMemoryUsage();
+  native.getThermo("spcpu");
+  native.getThermo("cpuremain");
+  native.getWalls();
+}
+
+// Mirror all native reads the worker performs per synced step.
+function checkStep(engine: Engine) {
+  const { native } = engine;
+  try {
+    const particles = native.syncParticlesWrapped();
+    native.syncBondsWrapped();
+    native.syncSimulationBox();
+    engine.adapter.modifiers.snapshotModifiers(null, particles.count);
+    checkRunStats(native);
+  } catch (error) {
+    if (engine.stepErrors.length < MAX_STEP_ERRORS) {
+      engine.stepErrors.push(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+}
+
 async function loadEngine(): Promise<Engine> {
   const output: string[] = [];
   const stepErrors: string[] = [];
   // Set once the module exists; the print callback reads it.
   const ref: { engine?: Engine } = {};
-  const printLine = (...args: unknown[]) => {
-    let text = args.join(" ");
-    if (process.env.EXAMPLES_DEBUG) console.log("LMP>", text);
-    const marker = splitGroupReady(text);
-    if (marker.ready && ref.engine) {
-      const info = ref.engine.module.FS.readFile(GROUP_INFO_FILE, {
-        encoding: "utf8",
-      });
-      ref.engine.module.FS.writeFile(
-        GROUP_VARIABLE_FILE,
-        ref.engine.adapter.prepareGroupVariables(
-          parseLammpsGroups(String(info)),
-        ),
-      );
-      if (!marker.before) return;
-      text = marker.before;
-    }
-    ref.engine?.adapter.observeOutput(text);
-    output.push(text);
-  };
+  const printLine = (...args: unknown[]) =>
+    recordOutput(ref.engine, output, args.join(" "));
   const module = (await createModule({
     print: printLine,
     printErr: printLine,
@@ -147,30 +191,7 @@ async function loadEngine(): Promise<Engine> {
     hasRun: false,
   };
   ref.engine = engine;
-  const live = engine;
-  // Mirrors the worker's streamStep: everything it reads per synced step.
-  adapter.setStepListener(() => {
-    try {
-      const particles = native.syncParticlesWrapped();
-      native.syncBondsWrapped();
-      native.syncSimulationBox();
-      live.adapter.snapshotModifiers(null, particles.count);
-      native.getCurrentStep();
-      native.getRunMode();
-      native.getRunStepsDone();
-      native.getRunStepsTotal();
-      native.getMemoryUsage();
-      native.getThermo("spcpu");
-      native.getThermo("cpuremain");
-      native.getWalls();
-    } catch (error) {
-      if (live.stepErrors.length < 5) {
-        live.stepErrors.push(
-          error instanceof Error ? error.message : String(error),
-        );
-      }
-    }
-  });
+  adapter.setStepListener(() => checkStep(engine));
   return engine;
 }
 
@@ -189,10 +210,7 @@ interface ExampleResult {
   seconds: number;
 }
 
-async function runExample(
-  engine: Engine,
-  example: Example,
-): Promise<ExampleResult> {
+function prepareExample(engine: Engine, example: Example) {
   const { module, native, adapter } = engine;
   const dir = `/examples/${example.id}`;
   mkdirp(module, dir);
@@ -211,26 +229,56 @@ async function runExample(
     if (!file.content) continue;
     module.FS.writeFile(
       `${dir}/${file.fileName}`,
-      prepareFile(
-        file.content,
-        file.fileName === example.inputScript,
+      prepareFile(file.content, {
+        isMainScript: file.fileName === example.inputScript,
         kokkosOptIn,
-      ),
+      }),
     );
   }
 
   if (engine.hasRun) adapter.reset();
   engine.hasRun = true;
-  for (const raw of inputContent.split("\n")) {
-    const line = raw.trim();
-    if (!line.startsWith("#/")) continue;
-    const bond = parseBond(line.substring(2));
-    if (bond) {
-      native.setBondDistance(bond.atomType1, bond.atomType2, bond.distance);
-      native.setBuildNeighborlist(true);
-    }
+  for (const command of atomifyCommands(inputContent)) {
+    const bond = parseBond(command);
+    if (!bond) continue;
+    native.setBondDistance(bond.atomType1, bond.atomType2, bond.distance);
+    native.setBuildNeighborlist(true);
   }
+  return `${dir}/${example.inputScript}`;
+}
 
+function snapshotError({ native, adapter }: Engine): string {
+  try {
+    const particles = native.syncParticlesWrapped();
+    adapter.modifiers.snapshotModifiers(null, particles.count);
+    return "";
+  } catch (error) {
+    return `final snapshot: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+function exampleError(engine: Engine) {
+  let error = engine.adapter.getErrorMessage();
+  if (error.includes("Atomify::canceled")) error = "";
+  if (!error) error = snapshotError(engine);
+  if (!error && engine.stepErrors.length)
+    error = `step snapshot: ${engine.stepErrors[0]}`;
+  if (!error) error = engine.output.find((line) => /^ERROR/.test(line)) ?? "";
+  if (error) {
+    const tail = engine.output
+      .slice(process.env.EXAMPLES_DEBUG ? 0 : -OUTPUT_TAIL_LINES)
+      .join("\n");
+    error = `${error}\n--- last output ---\n${tail}`;
+  }
+  return error;
+}
+
+async function runExample(
+  engine: Engine,
+  example: Example,
+): Promise<ExampleResult> {
+  const { native, adapter } = engine;
+  const script = prepareExample(engine, example);
   engine.output.length = 0;
   engine.stepErrors.length = 0;
   const started = Date.now();
@@ -238,23 +286,21 @@ async function runExample(
   const budget = setTimeout(() => {
     stopped = true;
     adapter.cancel();
-  }, MAX_SECONDS * 1000);
+  }, MAX_SECONDS * MS_PER_SECOND);
   let hardTimer: ReturnType<typeof setTimeout> | undefined;
   const hardTimeout = new Promise<"hung">((resolve) => {
     hardTimer = setTimeout(() => resolve("hung"), HARD_TIMEOUT_MS);
   });
   const outcome = await Promise.race([
-    adapter
-      .runFile(`${dir}/${example.inputScript}`)
-      .then(() => "done" as const),
+    adapter.runFile(script).then(() => "done" as const),
     hardTimeout,
   ]);
   clearTimeout(budget);
   clearTimeout(hardTimer);
-  const seconds = (Date.now() - started) / 1000;
+  const seconds = (Date.now() - started) / MS_PER_SECOND;
   if (outcome === "hung") {
     return {
-      error: `did not finish within ${HARD_TIMEOUT_MS / 1000}s (no synced step to stop on)`,
+      error: `did not finish within ${HARD_TIMEOUT_MS / MS_PER_SECOND}s (no synced step to stop on)`,
       stopped,
       steps: 0,
       seconds,
@@ -267,35 +313,28 @@ async function runExample(
     // touch this engine again: report it and let the caller load a fresh one.
     return { error: "", stopped, steps: -1, seconds };
   }
-  let error = adapter.getErrorMessage();
-  if (error.includes("Atomify::canceled")) error = "";
-  if (!error) {
-    // The worker's final post-run snapshot.
-    try {
-      const particles = native.syncParticlesWrapped();
-      adapter.snapshotModifiers(null, particles.count);
-    } catch (snapshotError) {
-      error = `final snapshot: ${
-        snapshotError instanceof Error
-          ? snapshotError.message
-          : String(snapshotError)
-      }`;
-    }
+  return {
+    error: exampleError(engine),
+    stopped,
+    steps: native.getCurrentStep(),
+    seconds,
+  };
+}
+
+async function tryExample(
+  engine: Engine,
+  example: Example,
+): Promise<ExampleResult> {
+  try {
+    return await runExample(engine, example);
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+      stopped: false,
+      steps: 0,
+      seconds: 0,
+    };
   }
-  if (!error && engine.stepErrors.length) {
-    error = `step snapshot: ${engine.stepErrors[0]}`;
-  }
-  if (!error) {
-    const lammpsError = engine.output.find((line) => /^ERROR/.test(line));
-    if (lammpsError) error = lammpsError;
-  }
-  if (error) {
-    const tail = engine.output
-      .slice(process.env.EXAMPLES_DEBUG ? 0 : -8)
-      .join("\n");
-    error = `${error}\n--- last output ---\n${tail}`;
-  }
-  return { error, stopped, steps: native.getCurrentStep(), seconds };
 }
 
 describe("example library", () => {
@@ -304,7 +343,7 @@ describe("example library", () => {
 
   beforeAll(async () => {
     engine = await loadEngine();
-  }, 180_000);
+  }, LOAD_TIMEOUT_MS);
 
   afterAll(() => {
     if (failures.length) {
@@ -315,17 +354,7 @@ describe("example library", () => {
   it.each(examples.map((example) => [example.id, example] as const))(
     "%s",
     async (_id, example) => {
-      let result: ExampleResult;
-      try {
-        result = await runExample(engine, example);
-      } catch (error) {
-        result = {
-          error: error instanceof Error ? error.message : String(error),
-          stopped: false,
-          steps: 0,
-          seconds: 0,
-        };
-      }
+      const result = await tryExample(engine, example);
       console.log(
         `${example.id}: ${result.error ? "FAILED" : "ok"} ` +
           `(${result.seconds.toFixed(1)}s, step ${result.steps}` +
@@ -338,6 +367,6 @@ describe("example library", () => {
       }
       expect(result.error).toBe("");
     },
-    HARD_TIMEOUT_MS + 120_000,
+    HARD_TIMEOUT_MS + RELOAD_TIMEOUT_MS,
   );
 });

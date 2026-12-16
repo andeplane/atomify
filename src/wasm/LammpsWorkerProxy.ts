@@ -1,5 +1,10 @@
 import { GROUP_LABEL_PREFIX } from "../utils/lammpsGroups";
-import { LammpsWeb, LMPModifier, ModifierType } from "../types";
+import {
+  type BondDistance,
+  LammpsWeb,
+  LMPModifier,
+  ModifierType,
+} from "../types";
 import type { ModifierCategory } from "lammps.js";
 import { emptyEngineFrame, type EngineFrame } from "./engineFrame";
 import { pickEngineVariant, type EngineVariant } from "./engineVariant";
@@ -43,6 +48,7 @@ export interface WorkdirSnapshot {
  * (backpressure, see frameGate.ts).
  */
 
+const SNAPSHOT_TIMEOUT_MS = 60_000;
 const CANCEL_MESSAGE = "Atomify::canceled";
 
 interface RunResolver {
@@ -414,7 +420,7 @@ export class LammpsWorkerProxy implements LammpsWeb {
           console.error("snapshotWorkdir timed out; returning empty snapshot");
           resolve({ files: [], skipped: [] });
         }
-      }, 60_000);
+      }, SNAPSHOT_TIMEOUT_MS);
       this.pendingSnapshots.set(requestId, {
         resolve: (snapshot) => {
           clearTimeout(timeout);
@@ -470,7 +476,11 @@ export class LammpsWorkerProxy implements LammpsWeb {
 
   // --- LammpsWeb: bonds -------------------------------------------------
 
-  setBondDistance(type1: number, type2: number, distance: number) {
+  setBondDistance({
+    atomType1: type1,
+    atomType2: type2,
+    distance,
+  }: BondDistance) {
     this.send({ type: "setBondDistance", type1, type2, distance });
   }
   clearBondDistances() {
