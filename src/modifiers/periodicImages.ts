@@ -7,6 +7,8 @@
  * always a real particle and every image keeps its atom's ID.
  */
 
+import { XYZ_STRIDE } from "../rendering/instanceGeometry";
+
 export type ImageCounts = [number, number, number];
 
 /** Total rendered particles (originals plus images) we allow. */
@@ -25,7 +27,7 @@ const sanitize = (n: number) =>
 export function clampImageCounts(
   counts: ImageCounts,
   numParticles: number,
-  maxParticles: number = MAX_RENDERED_PARTICLES,
+  { maxParticles = MAX_RENDERED_PARTICLES }: { maxParticles?: number } = {},
 ): ImageCounts {
   const clamped = counts.map(sanitize) as ImageCounts;
   while (
@@ -52,8 +54,12 @@ export function imageShifts(
   for (let k = 0; k < nz; k++) {
     for (let j = 0; j < ny; j++) {
       for (let i = 0; i < nx; i++) {
-        for (let d = 0; d < 3; d++) {
-          shifts.push(i * cell[d] + j * cell[3 + d] + k * cell[6 + d]);
+        for (let d = 0; d < XYZ_STRIDE; d++) {
+          shifts.push(
+            i * cell[d] +
+              j * cell[XYZ_STRIDE + d] +
+              k * cell[2 * XYZ_STRIDE + d],
+          );
         }
       }
     }
@@ -67,13 +73,13 @@ export function replicatePositions(
   count: number,
   shifts: ArrayLike<number>,
 ): void {
-  const numImages = shifts.length / 3;
+  const numImages = shifts.length / XYZ_STRIDE;
   for (let image = 1; image < numImages; image++) {
-    const offset = 3 * image * count;
-    const sx = shifts[3 * image];
-    const sy = shifts[3 * image + 1];
-    const sz = shifts[3 * image + 2];
-    for (let i = 0; i < 3 * count; i += 3) {
+    const offset = XYZ_STRIDE * image * count;
+    const sx = shifts[XYZ_STRIDE * image];
+    const sy = shifts[XYZ_STRIDE * image + 1];
+    const sz = shifts[XYZ_STRIDE * image + 2];
+    for (let i = 0; i < XYZ_STRIDE * count; i += XYZ_STRIDE) {
       positions[offset + i] = positions[i] + sx;
       positions[offset + i + 1] = positions[i + 1] + sy;
       positions[offset + i + 2] = positions[i + 2] + sz;
@@ -84,8 +90,7 @@ export function replicatePositions(
 /** Copy the first `count` per-particle values into image blocks 1.. */
 export function replicateValues(
   values: Float32Array | Int32Array,
-  count: number,
-  numImages: number,
+  { count, numImages }: { count: number; numImages: number },
 ): void {
   for (let image = 1; image < numImages; image++) {
     values.copyWithin(image * count, 0, count);
@@ -97,6 +102,6 @@ export function realParticleCount(
   renderedCount: number,
   shifts: ArrayLike<number> | undefined,
 ): number {
-  const numImages = shifts ? shifts.length / 3 : 1;
+  const numImages = shifts ? shifts.length / XYZ_STRIDE : 1;
   return numImages > 1 ? renderedCount / numImages : renderedCount;
 }

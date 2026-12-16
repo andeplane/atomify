@@ -3,6 +3,7 @@ import { Wall } from "../types";
 import { getSimulationBoxBounds, isTriclinicBox } from "./boxGeometry";
 
 // Constants for wall rendering
+const DIMENSION_3D = 3;
 const WALL_OPACITY = 0.04;
 const WALL_COLOR = 0xcccccc; // Light gray/white
 const MIN_THICKNESS_2D = 0.1; // Minimum thickness for 2D walls (along z-axis for visibility)
@@ -22,87 +23,17 @@ export function createWallMesh(
   origin: THREE.Vector3,
   dimension: number,
 ): THREE.Mesh {
-  const boxBounds = getSimulationBoxBounds(cellMatrix, origin);
-
-  // Determine which axis this wall is on
-  // XLO=0, XHI=1, YLO=2, YHI=3, ZLO=4, ZHI=5
-  const wallDim = Math.floor(wall.which / 2);
-
-  // Get box extents from bounds
-  const xSize = boxBounds.max.x - boxBounds.min.x;
-  const ySize = boxBounds.max.y - boxBounds.min.y;
-  const zSize = boxBounds.max.z - boxBounds.min.z;
-
-  let geometry: THREE.BufferGeometry;
-  let position: THREE.Vector3;
-  let rotation: THREE.Euler | undefined;
-
-  if (dimension === 2) {
-    // 2D: Create a thin plane with minimum thickness along z-axis for visibility
-    // For 2D, we view from the side, so walls need some thickness along z-axis to be visible
-
-    if (wallDim === 0) {
-      // X wall: plane in YZ, with minimum width along X for visibility
-      geometry = new THREE.PlaneGeometry(ySize, MIN_THICKNESS_2D);
-      position = new THREE.Vector3(
-        wall.position,
-        boxBounds.min.y + ySize / 2,
-        boxBounds.min.z + zSize / 2,
-      );
-      rotation = new THREE.Euler(0, Math.PI / 2, 0); // Rotate to face along X axis
-    } else if (wallDim === 1) {
-      // Y wall: plane in XZ, with minimum width along Y for visibility
-      geometry = new THREE.PlaneGeometry(xSize, MIN_THICKNESS_2D);
-      position = new THREE.Vector3(
-        boxBounds.min.x + xSize / 2,
-        wall.position,
-        boxBounds.min.z + zSize / 2,
-      );
-      rotation = new THREE.Euler(-Math.PI / 2, 0, 0); // Rotate to face along Y axis
-    } else {
-      // Z wall shouldn't exist in 2D, but handle it anyway
-      geometry = new THREE.PlaneGeometry(xSize, ySize);
-      position = new THREE.Vector3(
-        boxBounds.min.x + xSize / 2,
-        boxBounds.min.y + ySize / 2,
-        wall.position,
-      );
-      rotation = new THREE.Euler(0, 0, 0);
-    }
-  } else {
-    // 3D: Create infinitely thin planes (no thickness) to avoid transparency accumulation
-    // Position at the exact wall boundary
-    // Use quaternions for proper orientation (avoid gimbal lock with Euler angles)
-
-    if (wallDim === 0) {
-      // X wall: plane in YZ plane, facing along X axis
-      geometry = new THREE.PlaneGeometry(ySize, zSize);
-      position = new THREE.Vector3(
-        wall.position, // Exact position at boundary
-        boxBounds.min.y + ySize / 2,
-        boxBounds.min.z + zSize / 2,
-      );
-      rotation = undefined; // Will use quaternion instead
-    } else if (wallDim === 1) {
-      // Y wall: plane in XZ plane, facing along Y axis
-      geometry = new THREE.PlaneGeometry(xSize, zSize);
-      position = new THREE.Vector3(
-        boxBounds.min.x + xSize / 2,
-        wall.position, // Exact position at boundary
-        boxBounds.min.z + zSize / 2,
-      );
-      rotation = undefined; // Will use quaternion instead
-    } else {
-      // Z wall: plane in XY plane, facing along Z axis
-      geometry = new THREE.PlaneGeometry(xSize, ySize);
-      position = new THREE.Vector3(
-        boxBounds.min.x + xSize / 2,
-        boxBounds.min.y + ySize / 2,
-        wall.position, // Exact position at boundary
-      );
-      rotation = undefined; // Will use quaternion instead
-    }
-  }
+  const bounds = getSimulationBoxBounds(cellMatrix, origin);
+  const size = bounds.getSize(new THREE.Vector3());
+  const position = bounds.min.clone().addScaledVector(size, 1 / 2);
+  // Faces come in low/high pairs along X, Y and Z, respectively.
+  const axis = Math.floor(wall.which / 2);
+  position.setComponent(axis, wall.position);
+  const depth = dimension === 2 ? MIN_THICKNESS_2D : size.z;
+  const geometry = new THREE.PlaneGeometry(
+    axis === 0 ? size.y : size.x,
+    axis === 2 ? size.y : depth,
+  );
 
   const material = new THREE.MeshBasicMaterial({
     color: WALL_COLOR,
@@ -115,40 +46,17 @@ export function createWallMesh(
   const mesh = new THREE.Mesh(geometry, material);
   mesh.position.copy(position);
 
-  // Set rotation: use quaternions for 3D (avoid gimbal lock), Euler for 2D
-  if (dimension === 3) {
-    // Use quaternions for proper plane orientation
-    const wallDim = Math.floor(wall.which / 2);
-    const wallSide = wall.which % 2;
-    const defaultNormal = new THREE.Vector3(0, 0, 1); // PlaneGeometry default normal
-
-    let targetNormal: THREE.Vector3;
-    if (wallDim === 0) {
-      // X wall: face along X axis
-      targetNormal =
-        wallSide === 0
-          ? new THREE.Vector3(1, 0, 0) // XLO: face +X (inward)
-          : new THREE.Vector3(-1, 0, 0); // XHI: face -X (inward)
-    } else if (wallDim === 1) {
-      // Y wall: face along Y axis
-      targetNormal =
-        wallSide === 0
-          ? new THREE.Vector3(0, 1, 0) // YLO: face +Y (inward)
-          : new THREE.Vector3(0, -1, 0); // YHI: face -Y (inward)
-    } else {
-      // Z wall: face along Z axis
-      targetNormal =
-        wallSide === 0
-          ? new THREE.Vector3(0, 0, 1) // ZLO: face +Z (inward)
-          : new THREE.Vector3(0, 0, -1); // ZHI: face -Z (inward)
-    }
-
-    mesh.quaternion.setFromUnitVectors(defaultNormal, targetNormal);
-  } else if (dimension === 2 && rotation !== undefined) {
-    // 2D: use Euler angles
-    mesh.rotation.copy(rotation);
+  if (dimension === DIMENSION_3D) {
+    // PlaneGeometry starts facing +Z. Orient each wall inward.
+    const inward = new THREE.Vector3().setComponent(
+      axis,
+      wall.which % 2 === 0 ? 1 : -1,
+    );
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), inward);
+  } else if (dimension === 2) {
+    if (axis === 0) mesh.rotation.y = Math.PI / 2;
+    if (axis === 1) mesh.rotation.x = -Math.PI / 2;
   }
-
   return mesh;
 }
 

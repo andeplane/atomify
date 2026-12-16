@@ -29,6 +29,22 @@ function visualizerHasCameraPlanes(
   );
 }
 
+function disposeOverlay(
+  ref: { current: THREE.Group | null },
+  visualizer: Visualizer | undefined,
+) {
+  const group = ref.current;
+  if (!group) return;
+  group.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return;
+    child.geometry.dispose();
+    if (child.material instanceof THREE.Material) child.material.dispose();
+  });
+  if (visualizer?.scene && group.parent === visualizer.scene)
+    visualizer.scene.remove(group);
+  ref.current = null;
+}
+
 export function useSimulationBoxOverlays(
   visualizer: Visualizer | undefined,
   renderSettings: Pick<RenderSettings, "showSimulationBox" | "showWalls">,
@@ -42,51 +58,14 @@ export function useSimulationBoxOverlays(
   const boxGroupRef = useRef<THREE.Group | null>(null);
   const wallGroupRef = useRef<THREE.Group | null>(null);
 
-  const disposeBoxGroup = useCallback(() => {
-    if (boxGroupRef.current) {
-      // Dispose of all cylinders in the group
-      boxGroupRef.current.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          child.geometry.dispose();
-          if (child.material instanceof THREE.Material) {
-            child.material.dispose();
-          }
-        }
-      });
-
-      if (
-        visualizer &&
-        visualizer.scene &&
-        boxGroupRef.current.parent === visualizer.scene
-      ) {
-        visualizer.scene.remove(boxGroupRef.current);
-      }
-      boxGroupRef.current = null;
-    }
-  }, [visualizer]);
-
-  const disposeWallGroup = useCallback(() => {
-    if (wallGroupRef.current) {
-      // Dispose of all meshes in the group
-      wallGroupRef.current.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          child.geometry.dispose();
-          if (child.material instanceof THREE.Material) {
-            child.material.dispose();
-          }
-        }
-      });
-
-      if (
-        visualizer &&
-        visualizer.scene &&
-        wallGroupRef.current.parent === visualizer.scene
-      ) {
-        visualizer.scene.remove(wallGroupRef.current);
-      }
-      wallGroupRef.current = null;
-    }
-  }, [visualizer]);
+  const disposeBoxGroup = useCallback(
+    () => disposeOverlay(boxGroupRef, visualizer),
+    [visualizer],
+  );
+  const disposeWallGroup = useCallback(
+    () => disposeOverlay(wallGroupRef, visualizer),
+    [visualizer],
+  );
 
   // Update camera planes based on simulation box bounds
   useEffect(() => {
@@ -117,16 +96,8 @@ export function useSimulationBoxOverlays(
       return;
     }
 
-    const shouldShowBox =
-      renderSettings.showSimulationBox &&
-      simulationBox !== undefined &&
-      simulationOrigo !== undefined;
-
-    // Remove existing box if it exists
     disposeBoxGroup();
-
-    // Create and add box if enabled and data is available
-    if (shouldShowBox && simulationBox && simulationOrigo) {
+    if (renderSettings.showSimulationBox && simulationBox && simulationOrigo) {
       const radius = calculateBoxRadius(simulationBox);
       const boxGroup = createBoxGeometry(
         simulationBox,
@@ -150,17 +121,13 @@ export function useSimulationBoxOverlays(
       return;
     }
 
-    const shouldShowWalls =
-      renderSettings.showWalls &&
-      walls.length > 0 &&
-      simulationBox !== undefined &&
-      simulationOrigo !== undefined;
-
-    // Remove existing walls if they exist
     disposeWallGroup();
-
-    // Create and add walls if data is available
-    if (shouldShowWalls && simulationBox && simulationOrigo) {
+    if (
+      renderSettings.showWalls &&
+      walls.length &&
+      simulationBox &&
+      simulationOrigo
+    ) {
       const wallGroup = createWallGroup(
         walls,
         simulationBox,

@@ -65,7 +65,7 @@ describe("replication", () => {
 
   it("repeats per-particle values (types, IDs) in every image block", () => {
     const ids = new Float32Array([42, 7, 0, 0, 0, 0]);
-    replicateValues(ids, 2, 3);
+    replicateValues(ids, { count: 2, numImages: 3 });
     expect(Array.from(ids)).toEqual([42, 7, 42, 7, 42, 7]);
   });
 
@@ -77,15 +77,21 @@ describe("replication", () => {
 
 describe("clampImageCounts", () => {
   it("keeps requests under the cap unchanged", () => {
-    expect(clampImageCounts([2, 2, 1], 1000, 4000)).toEqual([2, 2, 1]);
+    expect(clampImageCounts([2, 2, 1], 1000, { maxParticles: 4000 })).toEqual([
+      2, 2, 1,
+    ]);
   });
 
   it("shrinks the largest axis until the total fits", () => {
-    expect(clampImageCounts([4, 2, 1], 1000, 4000)).toEqual([2, 2, 1]);
+    expect(clampImageCounts([4, 2, 1], 1000, { maxParticles: 4000 })).toEqual([
+      2, 2, 1,
+    ]);
   });
 
   it("always keeps the original box", () => {
-    expect(clampImageCounts([3, 3, 3], 10_000, 4000)).toEqual([1, 1, 1]);
+    expect(clampImageCounts([3, 3, 3], 10_000, { maxParticles: 4000 })).toEqual(
+      [1, 1, 1],
+    );
   });
 
   it("sanitizes invalid and oversized counts", () => {

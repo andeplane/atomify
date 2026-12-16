@@ -1,62 +1,56 @@
-import Modifier, { ModifierProps } from "./modifier";
+import Modifier from "./modifier";
 import { ModifierInput, ModifierOutput } from "./types";
 import { Bonds } from "omovi";
 import { replicatePositions } from "./periodicImages";
+import {
+  BOND_RADIUS_SCALE,
+  setInstanceCount,
+  XYZ_STRIDE,
+} from "../rendering/instanceGeometry";
+
+function ensureBonds(
+  output: ModifierOutput,
+  capacity: number,
+  settings: ModifierInput["renderState"],
+) {
+  if (output.bonds && output.bonds.capacity >= capacity) return output.bonds;
+  output.bonds?.dispose();
+  const bonds = new Bonds(capacity);
+  bonds.indices.set(Array.from(Array(capacity).keys()));
+  bonds.radii.fill(settings.bondRadius * BOND_RADIUS_SCALE);
+  output.bonds = bonds;
+  return bonds;
+}
+
+function syncEndpoints(
+  bonds: Bonds,
+  frame: ModifierInput["frame"],
+  shifts: number[],
+  count: number,
+) {
+  const size = XYZ_STRIDE * frame.bondCount;
+  bonds.positions1.set(frame.bondFirst.subarray(0, size));
+  bonds.positions2.set(frame.bondSecond.subarray(0, size));
+  // Shift both ends by the same image translation as the particles.
+  replicatePositions(bonds.positions1, frame.bondCount, shifts);
+  replicatePositions(bonds.positions2, frame.bondCount, shifts);
+  setInstanceCount(bonds, count);
+  bonds.markNeedsUpdate();
+}
 
 class SyncBondsModifier extends Modifier {
-  constructor({ name, active }: ModifierProps) {
-    super({ name, active });
-  }
-
   run = (input: ModifierInput, output: ModifierOutput) => {
-    if (!this.active) {
-      if (output.bonds) {
-        output.bonds.count = 0;
-        if (output.bonds.mesh) {
-          output.bonds.mesh.count = 0;
-        }
-      }
-      return;
-    }
+    if (!this.active) return setInstanceCount(output.bonds, 0);
 
-    const frame = input.frame;
-    const numBonds = frame.bondCount;
     const shifts = output.imageShifts ?? [0, 0, 0];
-    const numImages = shifts.length / 3;
-    const numRendered = numBonds * numImages;
-    const bondRadius = input.renderState.bondRadius;
-    let newBonds = output.bonds;
-    if (!newBonds || newBonds.capacity < numRendered) {
-      const newCapacity = numRendered;
-      if (newBonds) {
-        newBonds.dispose();
-      }
-
-      newBonds = new Bonds(newCapacity);
-      newBonds.indices.set(Array.from(Array(newCapacity).keys()));
-      newBonds.radii.fill(bondRadius * 0.25);
-      output.bonds = newBonds;
+    const count = input.frame.bondCount * (shifts.length / XYZ_STRIDE);
+    const bonds = ensureBonds(output, count, input.renderState);
+    if (!input.frame.bondCount) {
+      setInstanceCount(bonds, 0);
+      return bonds;
     }
 
-    if (numBonds === 0) {
-      newBonds.count = 0;
-      if (newBonds.mesh) {
-        newBonds.mesh.count = numBonds;
-      }
-      return newBonds;
-    }
-
-    newBonds.positions1.set(frame.bondFirst.subarray(0, 3 * numBonds));
-    newBonds.positions2.set(frame.bondSecond.subarray(0, 3 * numBonds));
-    // Shift both ends by the same image translation as the particles.
-    replicatePositions(newBonds.positions1, numBonds, shifts);
-    replicatePositions(newBonds.positions2, numBonds, shifts);
-
-    newBonds.count = numRendered;
-    if (newBonds.mesh) {
-      newBonds.mesh.count = numRendered;
-    }
-    newBonds.markNeedsUpdate();
+    syncEndpoints(bonds, input.frame, shifts, count);
   };
 }
 

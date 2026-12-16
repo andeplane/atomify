@@ -36,17 +36,23 @@ describe("isInSlab", () => {
   };
 
   it("keeps points within half the width of the slab center", () => {
-    expect(isInSlab(100, -3, 10, slab)).toBe(true);
-    expect(isInSlab(0, 0, 8, slab)).toBe(true);
-    expect(isInSlab(0, 0, 12, slab)).toBe(true);
-    expect(isInSlab(0, 0, 12.01, slab)).toBe(false);
-    expect(isInSlab(0, 0, 7.99, slab)).toBe(false);
+    expect(isInSlab([100, -3, 10], 0, slab)).toBe(true);
+    expect(isInSlab([0, 0, 8], 0, slab)).toBe(true);
+    expect(isInSlab([0, 0, 12], 0, slab)).toBe(true);
+    expect(isInSlab([0, 0, 12.01], 0, slab)).toBe(false);
+    expect(isInSlab([0, 0, 7.99], 0, slab)).toBe(false);
+  });
+
+  it("uses the requested packed point without mixing neighboring coordinates", () => {
+    const positions = Float32Array.of(0, 0, 30, 20, 40, 10);
+    expect(isInSlab(positions, 0, slab)).toBe(false);
+    expect(isInSlab(positions, 1, slab)).toBe(true);
   });
 
   it("swaps inside and outside when inverted", () => {
     const inverted = { ...slab, invert: true };
-    expect(isInSlab(0, 0, 10, inverted)).toBe(false);
-    expect(isInSlab(0, 0, 20, inverted)).toBe(true);
+    expect(isInSlab([0, 0, 10], 0, inverted)).toBe(false);
+    expect(isInSlab([0, 0, 20], 0, inverted)).toBe(true);
   });
 
   it("measures along a tilted normal", () => {
@@ -56,9 +62,9 @@ describe("isInSlab", () => {
       width: 0.1,
       invert: false,
     };
-    expect(isInSlab(1, 1, 50, diagonal)).toBe(true);
-    expect(isInSlab(2, 0, 0, diagonal)).toBe(true);
-    expect(isInSlab(1, 0, 0, diagonal)).toBe(false);
+    expect(isInSlab([1, 1, 50], 0, diagonal)).toBe(true);
+    expect(isInSlab([2, 0, 0], 0, diagonal)).toBe(true);
+    expect(isInSlab([1, 0, 0], 0, diagonal)).toBe(false);
   });
 });
 

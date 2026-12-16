@@ -1,3 +1,5 @@
+import type { Particles, Bonds } from "omovi";
+import { XYZ_STRIDE, BOND_RADIUS_SCALE } from "../rendering/instanceGeometry";
 import { setHiddenParticles } from "../rendering/particleAttributes";
 import Modifier, { ModifierProps } from "./modifier";
 import { ModifierInput, ModifierOutput } from "./types";
@@ -32,10 +34,19 @@ export function sliceNormal(
   return [custom[0] / length, custom[1] / length, custom[2] / length];
 }
 
-export function isInSlab(x: number, y: number, z: number, slab: Slab) {
+/** Read directly from a packed XYZ buffer without allocating a vector for each endpoint. */
+export function isInSlab(
+  positions: ArrayLike<number>,
+  index: number,
+  slab: Slab,
+) {
+  const offset = index * XYZ_STRIDE;
+  const x = positions[offset];
+  const y = positions[offset + 1];
+  const z = positions[offset + 2];
   const [nx, ny, nz] = slab.normal;
   const inside =
-    Math.abs(x * nx + y * ny + z * nz - slab.position) <= 0.5 * slab.width;
+    Math.abs(x * nx + y * ny + z * nz - slab.position) <= slab.width / 2;
   return inside !== slab.invert;
 }
 
@@ -51,14 +62,7 @@ export function computeSlabMask(
 ): number {
   let numHidden = 0;
   for (let i = 0; i < count; i++) {
-    const hide = isInSlab(
-      positions[3 * i],
-      positions[3 * i + 1],
-      positions[3 * i + 2],
-      slab,
-    )
-      ? 0
-      : 1;
+    const hide = isInSlab(positions, i, slab) ? 0 : 1;
     hidden[i] = hide;
     numHidden += hide;
   }
@@ -98,46 +102,53 @@ class SliceModifier extends Modifier {
     };
   };
 
+  private restore(input: ModifierInput, output: ModifierOutput) {
+    if (this.particlesHidden && output.particles) {
+      setHiddenParticles(
+        input.renderState.visualizer,
+        output.particles,
+        undefined,
+      );
+    }
+    if (this.bondsHidden && output.bonds) {
+      output.bonds.radii.fill(BOND_RADIUS_SCALE * input.renderState.bondRadius);
+      output.bonds.markNeedsUpdate();
+    }
+    this.particlesHidden = false;
+    this.bondsHidden = false;
+  }
+
+  private sliceParticles(
+    input: ModifierInput,
+    particles: Particles,
+    slab: Slab,
+  ) {
+    if (this.hidden.length < particles.capacity) {
+      this.hidden = new Uint8Array(particles.capacity);
+    }
+    computeSlabMask(particles.positions, particles.count, slab, this.hidden);
+    setHiddenParticles(input.renderState.visualizer, particles, this.hidden);
+    this.particlesHidden = true;
+  }
+
+  private sliceBonds(input: ModifierInput, bonds: Bonds, slab: Slab) {
+    const defaultBondRadius = BOND_RADIUS_SCALE * input.renderState.bondRadius;
+    for (let i = 0; i < bonds.count; i++) {
+      const visible =
+        isInSlab(bonds.positions1, i, slab) &&
+        isInSlab(bonds.positions2, i, slab);
+      bonds.radii[i] = visible ? defaultBondRadius : 0;
+    }
+    bonds.markNeedsUpdate();
+    this.bondsHidden = true;
+  }
+
   run = (input: ModifierInput, output: ModifierOutput) => {
-    const visualizer = input.renderState.visualizer;
-    const defaultBondRadius = 0.25 * input.renderState.bondRadius;
     const slab = this.active ? this.getSlab() : undefined;
-    if (!slab) {
-      // Restore once after the slice is switched off, then do nothing.
-      if (this.particlesHidden && output.particles) {
-        setHiddenParticles(visualizer, output.particles, undefined);
-      }
-      if (this.bondsHidden && output.bonds) {
-        output.bonds.radii.fill(defaultBondRadius);
-        output.bonds.markNeedsUpdate();
-      }
-      this.particlesHidden = false;
-      this.bondsHidden = false;
-      return;
-    }
-
-    const particles = output.particles;
-    if (particles) {
-      if (this.hidden.length < particles.capacity) {
-        this.hidden = new Uint8Array(particles.capacity);
-      }
-      computeSlabMask(particles.positions, particles.count, slab, this.hidden);
-      setHiddenParticles(visualizer, particles, this.hidden);
-      this.particlesHidden = true;
-    }
-
-    const bonds = output.bonds;
-    if (bonds && bonds.count > 0) {
-      const { positions1: p1, positions2: p2 } = bonds;
-      for (let i = 0; i < bonds.count; i++) {
-        const visible =
-          isInSlab(p1[3 * i], p1[3 * i + 1], p1[3 * i + 2], slab) &&
-          isInSlab(p2[3 * i], p2[3 * i + 1], p2[3 * i + 2], slab);
-        bonds.radii[i] = visible ? defaultBondRadius : 0;
-      }
-      bonds.markNeedsUpdate();
-      this.bondsHidden = true;
-    }
+    if (!slab) return this.restore(input, output);
+    if (output.particles) this.sliceParticles(input, output.particles, slab);
+    if (output.bonds && output.bonds.count > 0)
+      this.sliceBonds(input, output.bonds, slab);
   };
 }
 

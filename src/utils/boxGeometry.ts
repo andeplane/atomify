@@ -6,6 +6,9 @@ const MIN_RADIUS = 0.1;
 const CYLINDER_RADIAL_SEGMENTS = 8;
 const ZERO_LENGTH_THRESHOLD = 1e-4;
 const MIN_NORMALIZED_LENGTH = 0.001;
+const OFF_AXIS_TOLERANCE = 1e-6;
+const BASIS_SIZE = 3;
+const EDGE_COLOR = 0xffffff;
 
 /**
  * Extracts the three basis vectors from a LAMMPS cell matrix.
@@ -39,8 +42,51 @@ export function extractBasisVectors(cellMatrix: THREE.Matrix3): {
 export function calculateBoxRadius(cellMatrix: THREE.Matrix3): number {
   const { a, b, c } = extractBasisVectors(cellMatrix);
 
-  const avgLength = (a.length() + b.length() + c.length()) / 3;
+  const avgLength = (a.length() + b.length() + c.length()) / BASIS_SIZE;
   return Math.max(avgLength * RADIUS_SCALE_FACTOR, MIN_RADIUS);
+}
+
+/** Wind each face in the same order so corresponding corners share an edge. */
+function boxFaces(cellMatrix: THREE.Matrix3, origin: THREE.Vector3) {
+  const { a, b, c } = extractBasisVectors(cellMatrix);
+  const bottom = [
+    origin.clone(),
+    origin.clone().add(a),
+    origin.clone().add(a).add(b),
+    origin.clone().add(b),
+  ];
+  const top = bottom.map((corner) => corner.clone().add(c));
+  return { bottom, top };
+}
+
+function boxEdge(
+  start: THREE.Vector3,
+  end: THREE.Vector3,
+  radius: number,
+  material: THREE.MeshBasicMaterial,
+) {
+  const direction = new THREE.Vector3().subVectors(end, start);
+  const length = direction.length();
+  if (length < ZERO_LENGTH_THRESHOLD) return;
+  const axis = direction.normalize();
+  if (
+    !axis.toArray().every(Number.isFinite) ||
+    axis.length() < MIN_NORMALIZED_LENGTH
+  )
+    return;
+
+  const geometry = new THREE.CylinderGeometry(
+    radius,
+    radius,
+    length,
+    CYLINDER_RADIAL_SEGMENTS,
+  );
+  const cylinder = new THREE.Mesh(geometry, material);
+  cylinder.position.addVectors(start, end).divideScalar(2);
+  cylinder.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis);
+  if (!cylinder.quaternion.toArray().every(Number.isFinite))
+    cylinder.quaternion.identity();
+  return cylinder;
 }
 
 /**
@@ -58,112 +104,20 @@ export function createBoxGeometry(
   origin: THREE.Vector3,
   radius: number = MIN_RADIUS,
 ): THREE.Group {
-  // Extract basis vectors using shared helper function
-  const { a, b, c } = extractBasisVectors(cellMatrix);
-
-  // Compute the 8 vertices of the parallelepiped
-  const vertices: THREE.Vector3[] = [
-    origin.clone(), // v0
-    origin.clone().add(a), // v1
-    origin.clone().add(b), // v2
-    origin.clone().add(c), // v3
-    origin.clone().add(a).add(b), // v4
-    origin.clone().add(a).add(c), // v5
-    origin.clone().add(b).add(c), // v6
-    origin.clone().add(a).add(b).add(c), // v7
-  ];
-
-  // Define the 12 edges of the parallelepiped
-  // Each edge is represented by two vertex indices
-  const edges = [
-    // Bottom face (z = 0 plane)
-    [0, 1], // v0 -> v1
-    [1, 4], // v1 -> v4
-    [4, 2], // v4 -> v2
-    [2, 0], // v2 -> v0
-    // Top face (z = c plane)
-    [3, 5], // v3 -> v5
-    [5, 7], // v5 -> v7
-    [7, 6], // v7 -> v6
-    [6, 3], // v6 -> v3
-    // Vertical edges connecting bottom to top
-    [0, 3], // v0 -> v3
-    [1, 5], // v1 -> v5
-    [4, 7], // v4 -> v7
-    [2, 6], // v2 -> v6
-  ];
-
+  const { bottom, top } = boxFaces(cellMatrix, origin);
   const group = new THREE.Group();
+  const material = new THREE.MeshBasicMaterial({ color: EDGE_COLOR });
+  function addEdge(start: THREE.Vector3, end: THREE.Vector3) {
+    const edge = boxEdge(start, end, radius, material);
+    if (edge) group.add(edge);
+  }
 
-  // Create material once and reuse for all edges
-  const material = new THREE.MeshBasicMaterial({
-    color: 0xffffff,
-  });
-
-  // Create a cylinder for each edge
-  edges.forEach(([i, j]) => {
-    const start = vertices[i];
-    const end = vertices[j];
-    const direction = new THREE.Vector3().subVectors(end, start);
-    const length = direction.length();
-
-    if (length < ZERO_LENGTH_THRESHOLD) {
-      // Skip zero-length edges
-      return;
-    }
-
-    // Create cylinder geometry (default orientation is along Y-axis)
-    const geometry = new THREE.CylinderGeometry(
-      radius,
-      radius,
-      length,
-      CYLINDER_RADIAL_SEGMENTS,
+  for (const face of [bottom, top]) {
+    face.forEach((start, index) =>
+      addEdge(start, face[(index + 1) % face.length]),
     );
-
-    // Create mesh
-    const cylinder = new THREE.Mesh(geometry, material);
-
-    // Position at midpoint
-    const midpoint = new THREE.Vector3()
-      .addVectors(start, end)
-      .multiplyScalar(0.5);
-    cylinder.position.copy(midpoint);
-
-    // Orient cylinder along the edge direction
-    const targetAxis = direction.clone().normalize();
-
-    // Validate targetAxis is valid
-    if (
-      !isFinite(targetAxis.x) ||
-      !isFinite(targetAxis.y) ||
-      !isFinite(targetAxis.z) ||
-      targetAxis.length() < MIN_NORMALIZED_LENGTH
-    ) {
-      // Invalid direction, skip this edge
-      geometry.dispose();
-      return;
-    }
-
-    // Align cylinder to edge direction
-    cylinder.quaternion.setFromUnitVectors(
-      new THREE.Vector3(0, 1, 0),
-      targetAxis,
-    );
-
-    // Validate final quaternion
-    if (
-      !isFinite(cylinder.quaternion.x) ||
-      !isFinite(cylinder.quaternion.y) ||
-      !isFinite(cylinder.quaternion.z) ||
-      !isFinite(cylinder.quaternion.w)
-    ) {
-      // Last resort: identity quaternion
-      cylinder.quaternion.set(0, 0, 0, 1);
-    }
-
-    group.add(cylinder);
-  });
-
+  }
+  bottom.forEach((start, index) => addEdge(start, top[index]));
   return group;
 }
 
@@ -179,25 +133,8 @@ export function getSimulationBoxBounds(
   cellMatrix: THREE.Matrix3,
   origin: THREE.Vector3,
 ): THREE.Box3 {
-  // Extract basis vectors using shared helper function
-  const { a, b, c } = extractBasisVectors(cellMatrix);
-
-  // Compute the 8 vertices of the parallelepiped
-  const vertices: THREE.Vector3[] = [
-    origin.clone(), // v0
-    origin.clone().add(a), // v1
-    origin.clone().add(b), // v2
-    origin.clone().add(c), // v3
-    origin.clone().add(a).add(b), // v4
-    origin.clone().add(a).add(c), // v5
-    origin.clone().add(b).add(c), // v6
-    origin.clone().add(a).add(b).add(c), // v7
-  ];
-
-  // Create bounding box from all vertices
-  const box = new THREE.Box3().setFromPoints(vertices);
-
-  return box;
+  const { bottom, top } = boxFaces(cellMatrix, origin);
+  return new THREE.Box3().setFromPoints([...bottom, ...top]);
 }
 
 /**
@@ -210,25 +147,9 @@ export function getSimulationBoxBounds(
 export function isTriclinicBox(cellMatrix: THREE.Matrix3): boolean {
   const { a, b, c } = extractBasisVectors(cellMatrix);
 
-  // Check if any off-diagonal elements are non-zero (within tolerance)
-  const tolerance = 1e-6;
-
-  // Check if a has non-zero y or z components
-  if (Math.abs(a.y) > tolerance || Math.abs(a.z) > tolerance) {
-    return true;
-  }
-
-  // Check if b has non-zero x or z components
-  if (Math.abs(b.x) > tolerance || Math.abs(b.z) > tolerance) {
-    return true;
-  }
-
-  // Check if c has non-zero x or y components
-  if (Math.abs(c.x) > tolerance || Math.abs(c.y) > tolerance) {
-    return true;
-  }
-
-  return false;
+  return [a.y, a.z, b.x, b.z, c.x, c.y].some(
+    (component) => Math.abs(component) > OFF_AXIS_TOLERANCE,
+  );
 }
 
 /**

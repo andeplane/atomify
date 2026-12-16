@@ -1,4 +1,4 @@
-import { LMPModifier, ModifierData } from "../types";
+import type { LMPModifier, ModifierData, Data1D } from "../types";
 
 type ModifierKey = "lmpCompute" | "lmpFix" | "lmpVariable";
 
@@ -61,7 +61,7 @@ export function syncModifierEntry<K extends ModifierKey>(
     };
   }
 
-  if (!(everything || entry.syncDataPoints) || !entry.data1D) {
+  if (!(everything || entry.syncDataPoints)) {
     return;
   }
 
@@ -71,26 +71,21 @@ export function syncModifierEntry<K extends ModifierKey>(
     entry.data1D.data = [];
   }
 
-  const lengthBeforeWeStart = entry.data1D.data.length; // Used to avoid coping all data every time
+  appendSeries(entry.data1D, series);
+}
 
-  if (entry.data1D.labels.length === 0) {
-    // First label is never visible
-    entry.data1D.labels.push("x");
-  }
-
-  for (let j = 0; j < series.length; j++) {
-    const { label, x: xValues, y: yValues } = series[j];
-
-    if (entry.data1D.labels.length - 1 === j) {
-      // Add missing labels
-      entry.data1D.labels.push(label);
-    }
-
-    for (let k = lengthBeforeWeStart; k < xValues.length; k++) {
-      if (j === 0) {
-        entry.data1D.data.push([xValues[k]]);
-      }
-      entry.data1D.data[k].push(yValues[k]);
+function appendSeries(
+  { data, labels }: Data1D,
+  series: ReturnType<LMPModifier["getData1D"]>,
+) {
+  // The engine supplies full series. Append only the data since the previous snapshot.
+  const firstNew = data.length;
+  if (!labels.length) labels.push("x");
+  for (const [column, { label, x, y }] of series.entries()) {
+    if (labels.length === column + 1) labels.push(label);
+    for (let row = firstNew; row < x.length; row++) {
+      if (column === 0) data.push([x[row]]);
+      data[row].push(y[row]);
     }
   }
 }
