@@ -10,7 +10,6 @@
  */
 
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { createStore, type Store } from "easy-peasy";
 import { strToU8, unzipSync, zipSync } from "fflate";
 
 // Mock metrics — the store models call track/time_event on most transitions;
@@ -22,37 +21,40 @@ vi.mock(import("../utils/metrics"), () => ({
 
 import { track } from "../utils/metrics";
 
-import { storeModel, type StoreModel } from "./model";
-import { EngineRegistry } from "../engine/EngineRegistry";
 import {
-  STORAGE_FULL_RUN_ERROR,
-  type RunRequest,
-  type StoreInjections,
-} from "./projects";
+  activeDirName,
+  createFakeEngine,
+  createTestStore,
+  FAKE_LOG,
+  persistedProject,
+  runRequest,
+} from "./projects.fixture";
+import { STORAGE_FULL_RUN_ERROR } from "./projects";
 import { MemoryStore } from "../storage/kv";
 import {
   ContentsProjectStorage,
-  createMemoryProjectStorage,
   PROJECT_META_PATH,
   readRunMeta,
   writeRunMeta,
   RUNS_DIR,
   RUN_META_PATH,
-  type ProjectMeta,
   type ProjectStorage,
   type RunMeta,
 } from "../storage";
-import { emptyEngineFrame } from "../wasm/engineFrame";
-import type { LammpsWeb, LMPModifier } from "../types";
 
 const SCRIPT = "units lj\nrun 100\n";
-const FAKE_LOG = "fake LAMMPS log output";
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
 describe("projects store integration", () => {
+  creationAndRuns();
+  saveAndTransfer();
+  libraryMaintenance();
+});
+
+function creationAndRuns() {
   describe("createProject", () => {
     it("creates a blank project: project.json persisted, analysis notebook generated, listed in library", async () => {
       const { store, libraryStorage } =
@@ -63,11 +65,7 @@ describe("projects store integration", () => {
         .projects.createProject({ displayName: "Blank", files: [] });
 
       // project.json exists in real storage with the created identity
-      const persisted = await readJson<ProjectMeta>(
-        libraryStorage,
-        meta.dirName,
-        PROJECT_META_PATH,
-      );
+      const persisted = await persistedProject(libraryStorage, meta.dirName);
       expect(persisted.dirName).toBe(meta.dirName);
       expect(persisted.displayName).toBe("Blank");
       expect(persisted.inputScript).toBeUndefined();
@@ -121,11 +119,7 @@ describe("projects store integration", () => {
       });
 
       expect(meta.inputScript).toBe("in.lmp");
-      const persisted = await readJson<ProjectMeta>(
-        libraryStorage,
-        meta.dirName,
-        PROJECT_META_PATH,
-      );
+      const persisted = await persistedProject(libraryStorage, meta.dirName);
       expect(persisted.inputScript).toBe("in.lmp");
     });
 
@@ -142,11 +136,7 @@ describe("projects store integration", () => {
       });
 
       expect(meta.inputScript).toBeUndefined();
-      const persisted = await readJson<ProjectMeta>(
-        libraryStorage,
-        meta.dirName,
-        PROJECT_META_PATH,
-      );
+      const persisted = await persistedProject(libraryStorage, meta.dirName);
       expect(persisted.inputScript).toBeUndefined();
     });
   });
@@ -673,7 +663,9 @@ describe("projects store integration", () => {
       expect(store.getState().projects.residentRun).toBeUndefined();
     });
   });
+}
 
+function saveAndTransfer() {
   describe("debounced saves", () => {
     it("saveFileDebounced does not persist immediately; flushPendingSaves persists", async () => {
       const { store, libraryStorage } =
@@ -802,11 +794,7 @@ describe("projects store integration", () => {
 
       // Fresh identity: the library project.json carries the new dirName,
       // not a copy of the scratch project's.
-      const persisted = await readJson<ProjectMeta>(
-        libraryStorage,
-        saved.dirName,
-        PROJECT_META_PATH,
-      );
+      const persisted = await persistedProject(libraryStorage, saved.dirName);
       expect(persisted.dirName).toBe(saved.dirName);
       expect(persisted.displayName).toBe("Melt");
       expect(store.getState().projects.active?.quick).toBe(false);
@@ -818,20 +806,22 @@ describe("projects store integration", () => {
 
   describe("project zip export/import", () => {
     /** Recursive file listing (paths only), sorted, for tree comparison. */
-    async function treeOf(
+    function treeOf(
       storage: ProjectStorage,
       dirName: string,
-      subdir?: string,
     ): Promise<string[]> {
-      const paths: string[] = [];
-      for (const entry of await storage.list(dirName, subdir)) {
-        if (entry.type === "directory") {
-          paths.push(...(await treeOf(storage, dirName, entry.path)));
-        } else {
-          paths.push(entry.path);
+      async function listFiles(subdir?: string): Promise<string[]> {
+        const paths: string[] = [];
+        for (const entry of await storage.list(dirName, subdir)) {
+          if (entry.type === "directory") {
+            paths.push(...(await listFiles(entry.path)));
+          } else {
+            paths.push(entry.path);
+          }
         }
+        return paths.sort();
       }
-      return paths.sort();
+      return listFiles();
     }
 
     it("round-trips a project (incl. a binary file and run history)", async () => {
@@ -971,7 +961,9 @@ describe("projects store integration", () => {
       expect(tree).toContain("analysis.ipynb");
     });
   });
+}
 
+function libraryMaintenance() {
   describe("deleteProject", () => {
     it("is blocked while the project has an active run and allowed afterwards", async () => {
       const engine = createFakeEngine({ manual: true });
@@ -1072,11 +1064,7 @@ describe("projects store integration", () => {
 
       const copyDirName = activeDirName(store);
       expect(copyDirName).not.toBe(originalDirName);
-      const copyMeta = await readJson<ProjectMeta>(
-        libraryStorage,
-        copyDirName,
-        PROJECT_META_PATH,
-      );
+      const copyMeta = await persistedProject(libraryStorage, copyDirName);
       expect(copyMeta.displayName).toBe("Original (copy)");
       expect(copyMeta.inputScript).toBe("in.lmp");
 
@@ -1116,11 +1104,7 @@ describe("projects store integration", () => {
       await store.getActions().projects.duplicateProject();
 
       const copyDirName = activeDirName(store);
-      const copyMeta = await readJson<ProjectMeta>(
-        libraryStorage,
-        copyDirName,
-        PROJECT_META_PATH,
-      );
+      const copyMeta = await persistedProject(libraryStorage, copyDirName);
       expect(copyMeta.source).toEqual({ type: "duplicate" });
 
       vi.mocked(track).mockClear();
@@ -1145,11 +1129,7 @@ describe("projects store integration", () => {
 
       await store.getActions().projects.openProject({ dirName: stale.dirName });
 
-      const onDisk = await readJson<ProjectMeta>(
-        libraryStorage,
-        stale.dirName,
-        PROJECT_META_PATH,
-      );
+      const onDisk = await persistedProject(libraryStorage, stale.dirName);
       expect(onDisk.source).toEqual({ type: "duplicate" });
       expect(store.getState().projects.active?.meta.source).toEqual({
         type: "duplicate",
@@ -1179,11 +1159,7 @@ describe("projects store integration", () => {
         dirName: example.dirName,
       });
 
-      const onDisk = await readJson<ProjectMeta>(
-        libraryStorage,
-        example.dirName,
-        PROJECT_META_PATH,
-      );
+      const onDisk = await persistedProject(libraryStorage, example.dirName);
       expect(onDisk.source).toEqual({
         type: "example",
         exampleId: "watervapor",
@@ -1206,11 +1182,7 @@ describe("projects store integration", () => {
         .getActions()
         .projects.openProject({ dirName: quick.dirName, quick: true });
 
-      const onDisk = await readJson<ProjectMeta>(
-        scratchStorage,
-        quick.dirName,
-        PROJECT_META_PATH,
-      );
+      const onDisk = await persistedProject(scratchStorage, quick.dirName);
       expect(onDisk.source).toEqual({
         type: "example",
         exampleId: "watervapor",
@@ -1293,127 +1265,13 @@ describe("projects store integration", () => {
       await store.getActions().projects.removeFile("in.lmp");
 
       expect(await libraryStorage.stat(meta.dirName, "in.lmp")).toBeNull();
-      const persisted = await readJson<ProjectMeta>(
-        libraryStorage,
-        meta.dirName,
-        PROJECT_META_PATH,
-      );
+      const persisted = await persistedProject(libraryStorage, meta.dirName);
       expect(persisted.inputScript).toBeUndefined();
       expect(
         store.getState().projects.active?.meta.inputScript,
       ).toBeUndefined();
     });
   });
-});
-
-// --- Helpers ---------------------------------------------------------------
-
-interface FakeEngine {
-  lammps: LammpsWeb;
-  /** Every path passed to runFile, in call order. */
-  runFilePaths: string[];
-  /** Resolve the oldest pending manual runFile (manual mode only). */
-  resolveRun: () => void;
-  /** Value returned by getErrorMessage after runFile settles. */
-  setErrorMessage: (message: string) => void;
-  /** Text of a file the store wrote into the engine FS (throws if absent). */
-  readFile: (path: string) => string;
-}
-
-interface FakeEngineOptions {
-  /** When true, runFile returns a promise resolved via resolveRun(). */
-  manual?: boolean;
-  /** Files snapshotWorkdir reports (defaults to a log.lammps). */
-  outputs?: { path: string; content: string }[];
-}
-
-function createFakeEngine(options: FakeEngineOptions = {}): FakeEngine {
-  const outputs = options.outputs ?? [
-    { path: "log.lammps", content: FAKE_LOG },
-  ];
-  const runFilePaths: string[] = [];
-  const pendingRuns: (() => void)[] = [];
-  // The engine FS as the worker would hold it: only what the store wrote.
-  const files = new Map<string, string | Uint8Array>();
-  let errorMessage = "";
-
-  const noModifier = (): LMPModifier => {
-    throw new Error("LMP modifiers are not exercised by these tests");
-  };
-
-  const lammps: LammpsWeb = {
-    latestFrame: emptyEngineFrame(),
-    setStepListener: () => {},
-    getNumAtoms: () => 100,
-    setSyncFrequency: () => {},
-    setBuildNeighborlist: () => {},
-    setBondDistance: () => {},
-    clearBondDistances: () => {},
-    getIsRunning: () => false,
-    getErrorMessage: () => errorMessage,
-    getLastCommand: () => "",
-    getTimesteps: () => 500,
-    getRunTimesteps: () => 0,
-    getRunTotalTimesteps: () => 0,
-    getTimestepsPerSecond: () => 0,
-    getCPURemain: () => 0,
-    getWhichFlag: () => 0,
-    getCompute: noModifier,
-    getComputeNames: () => [],
-    getFix: noModifier,
-    getFixNames: () => [],
-    getVariable: noModifier,
-    getVariableNames: () => [],
-    snapshotWorkdir: async () => ({
-      files: outputs.map((file) => ({
-        path: file.path,
-        bytes: new TextEncoder().encode(file.content),
-      })),
-      skipped: [],
-    }),
-    getMemoryUsage: () => 0,
-    getExceptionMessage: (address: number) => `exception at ${address}`,
-    writeFile: (path, data) => {
-      files.set(path, data);
-    },
-    mkdir: () => {},
-    chdir: () => {},
-    stop: () => true,
-    start: () => true,
-    cancel: () => {},
-    setPaused: () => {},
-    isPaused: () => false,
-    runCommand: () => {},
-    runFile: (path: string) => {
-      runFilePaths.push(path);
-      if (!options.manual) {
-        return Promise.resolve();
-      }
-      return new Promise<void>((resolve) => pendingRuns.push(resolve));
-    },
-  };
-
-  return {
-    lammps,
-    runFilePaths,
-    resolveRun: () => {
-      const resolve = pendingRuns.shift();
-      if (!resolve) {
-        throw new Error("No pending runFile to resolve");
-      }
-      resolve();
-    },
-    setErrorMessage: (message: string) => {
-      errorMessage = message;
-    },
-    readFile: (path: string) => {
-      const data = files.get(path);
-      if (data === undefined) {
-        throw new Error(`No such fake file: ${path}`);
-      }
-      return typeof data === "string" ? data : new TextDecoder().decode(data);
-    },
-  };
 }
 
 /** Memory KV that refuses matching writes like a full IndexedDB once `full`. */
@@ -1433,72 +1291,12 @@ class QuotaMemoryStore extends MemoryStore {
   }
 }
 
-async function createTestStore(
-  engine: FakeEngine,
-  options: { libraryStorage?: ProjectStorage } = {},
-): Promise<{
-  store: Store<StoreModel>;
-  libraryStorage: ProjectStorage;
-  scratchStorage: ProjectStorage;
-}> {
-  const libraryStorage = options.libraryStorage ?? createMemoryProjectStorage();
-  const scratchStorage = createMemoryProjectStorage();
-  // The omovi/three post-timestep render pipeline is not under test here:
-  // no modifiers keeps completed-run processing to plain engine getters and
-  // the (empty) latest frame.
-  const registry = new EngineRegistry([]);
-  registry.setLammps(engine.lammps);
-  const injections: StoreInjections = {
-    libraryStorage,
-    scratchStorage,
-    engine: registry,
-  };
-  const store = createStore(storeModel, { injections });
-  // The settings branch is persist()-wrapped; rehydration is async and
-  // REPLACES store state when it lands. Await it so it cannot clobber the
-  // setup dispatches below (it does, once earlier tests have populated
-  // sessionStorage).
-  await store.persist.resolveRehydration();
-  return { store, libraryStorage, scratchStorage };
-}
-
-function runRequest(
-  overrides: Partial<Omit<RunRequest, "dirName" | "quick" | "sweepId">> = {},
-): Omit<RunRequest, "dirName" | "quick" | "sweepId"> {
-  return {
-    inputScript: "in.lmp",
-    vars: {},
-    useKokkos: false,
-    threads: 1,
-    ...overrides,
-  };
-}
-
 /** track() calls' payloads for one event name, in call order. */
 function byName(name: string): unknown[] {
   return vi
     .mocked(track)
     .mock.calls.filter(([event]) => event === name)
     .map(([, payload]) => payload);
-}
-
-function activeDirName(store: Store<StoreModel>): string {
-  const active = store.getState().projects.active;
-  if (!active) {
-    throw new Error("Expected an active project");
-  }
-  return active.meta.dirName;
-}
-
-async function readJson<T>(
-  storage: ProjectStorage,
-  dirName: string,
-  path: string,
-): Promise<T> {
-  const raw = await storage.read(dirName, path);
-  return JSON.parse(
-    typeof raw === "string" ? raw : new TextDecoder().decode(raw),
-  ) as T;
 }
 
 async function waitForCondition(
