@@ -53,6 +53,18 @@ export const PROJECT_COLORS = [
   "#FFB020",
 ];
 
+interface ProjectFile {
+  dirName: string;
+  path: string;
+}
+
+/** Validate the project name and relative path separately before joining them. */
+function fileKey({ dirName, path }: ProjectFile): string {
+  validateRelativePath(dirName);
+  validateRelativePath(path);
+  return `${dirName}/${path}`;
+}
+
 export class ContentsProjectStorage implements ProjectStorage {
   constructor(
     private readonly files: KeyValueStore,
@@ -176,7 +188,7 @@ export class ContentsProjectStorage implements ProjectStorage {
   }
 
   async read(dirName: string, path: string): Promise<string | Uint8Array> {
-    const record = await this.requireRecord(dirName, path);
+    const record = await this.requireRecord({ dirName, path });
     return recordToReadResult(record);
   }
 
@@ -185,9 +197,7 @@ export class ContentsProjectStorage implements ProjectStorage {
     path: string,
     content: string | Uint8Array,
   ): Promise<FileStat> {
-    validateRelativePath(dirName);
-    validateRelativePath(path);
-    const fullPath = `${dirName}/${path}`;
+    const fullPath = fileKey({ dirName, path });
     await this.ensureParents(fullPath);
     const existing = await this.files.getItem<ContentsRecord>(fullPath);
     const record = buildFileRecord(fullPath, content, existing?.created);
@@ -209,7 +219,7 @@ export class ContentsProjectStorage implements ProjectStorage {
     validateRelativePath(to);
     const fromFull = `${dirName}/${from}`;
     const toFull = `${dirName}/${to}`;
-    const record = await this.requireRecord(dirName, from);
+    const record = await this.requireRecord({ dirName, path: from });
     if (fromFull === toFull) {
       // Copy-then-delete onto itself would delete the file.
       return;
@@ -226,16 +236,17 @@ export class ContentsProjectStorage implements ProjectStorage {
         : [fromFull];
     await this.ensureParents(toFull);
     for (const key of keys) {
-      await this.copyKey(key, toFull + key.slice(fromFull.length));
+      await this.copyKey({
+        from: key,
+        to: toFull + key.slice(fromFull.length),
+      });
     }
     await this.removeKeys(keys.slice(1));
     await this.removeKeys([fromFull]);
   }
 
   async remove(dirName: string, path: string): Promise<void> {
-    validateRelativePath(dirName);
-    validateRelativePath(path);
-    const fullPath = `${dirName}/${path}`;
+    const fullPath = fileKey({ dirName, path });
     const record = await this.files.getItem<ContentsRecord>(fullPath);
     if (record?.type === "directory") {
       await this.removeKeys(await keysWithPrefix(this.files, `${fullPath}/`));
@@ -245,11 +256,8 @@ export class ContentsProjectStorage implements ProjectStorage {
   }
 
   async stat(dirName: string, path: string): Promise<FileStat | null> {
-    validateRelativePath(dirName);
-    validateRelativePath(path);
-    const record = await this.files.getItem<ContentsRecord>(
-      `${dirName}/${path}`,
-    );
+    const fullPath = fileKey({ dirName, path });
+    const record = await this.files.getItem<ContentsRecord>(fullPath);
     return record ? recordToStat(record, path) : null;
   }
 
@@ -295,17 +303,11 @@ export class ContentsProjectStorage implements ProjectStorage {
     }
   }
 
-  private async requireRecord(
-    dirName: string,
-    path: string,
-  ): Promise<ContentsRecord> {
-    validateRelativePath(dirName);
-    validateRelativePath(path);
-    const record = await this.files.getItem<ContentsRecord>(
-      `${dirName}/${path}`,
-    );
+  private async requireRecord(file: ProjectFile): Promise<ContentsRecord> {
+    const fullPath = fileKey(file);
+    const record = await this.files.getItem<ContentsRecord>(fullPath);
     if (!record) {
-      throw new Error(`File not found: ${dirName}/${path}`);
+      throw new Error(`File not found: ${fullPath}`);
     }
     return record;
   }
@@ -321,7 +323,13 @@ export class ContentsProjectStorage implements ProjectStorage {
   }
 
   /** Write `from`'s record (and checkpoints) under `to`; `from` is kept. */
-  private async copyKey(from: string, to: string): Promise<void> {
+  private async copyKey({
+    from,
+    to,
+  }: {
+    from: string;
+    to: string;
+  }): Promise<void> {
     const record = await this.files.getItem<ContentsRecord>(from);
     if (!record) {
       return;
