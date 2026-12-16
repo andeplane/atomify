@@ -1,3 +1,4 @@
+import type { Particles, Visualizer } from "omovi";
 import { GROUP_LABEL_PREFIX } from "../utils/lammpsGroups";
 import Modifier, { ModifierProps } from "./modifier";
 import { ModifierInput, ModifierOutput } from "./types";
@@ -5,8 +6,10 @@ import { perAtomValues } from "../wasm/engineFrame";
 import colormap from "colormap";
 import { AtomType } from "../utils/atomtypes";
 import * as THREE from "three";
+import { MAX_COLOR_CHANNEL, DEFAULT_RADIUS } from "../rendering/particleStyles";
 import { realParticleCount } from "./periodicImages";
 
+const COLORMAP_SHADES = 72;
 const defaultAtomTypes: AtomType[] = [
   {
     shortname: "1",
@@ -166,37 +169,7 @@ class ColorModifier extends Modifier {
     this.resetMinMax = false;
   }
 
-  runByProperty = (input: ModifierInput, output: ModifierOutput) => {
-    if (!input.renderState.visualizer) {
-      return;
-    }
-    if (!output.particles) {
-      return;
-    }
-    const particles = output.particles;
-    const visualizer = input.renderState.visualizer;
-
-    const colors = colormap({
-      colormap: this.colormap,
-      nshades: 72,
-      format: "float",
-      alpha: 1,
-    });
-    const computes = input.computes;
-    const computeName = this.computeName;
-    const compute = computeName ? computes[computeName] : undefined;
-    if (!computeName || !compute || !compute.isPerAtom) {
-      this.runByType(input, output);
-      return;
-    }
-
-    // Group membership or the streamed per-atom values from the latest frame;
-    // empty until the worker has streamed a newly selected compute.
-    const perAtomArray = perAtomValues(input.frame, computeName).subarray(
-      0,
-      realParticleCount(particles.count, output.imageShifts),
-    );
-
+  private updateRange(perAtomArray: Float64Array) {
     // Reset global min/max if requested
     if (this.resetMinMax) {
       this.resetGlobalMinMax();
@@ -214,6 +187,20 @@ class ColorModifier extends Modifier {
     // Update global min/max values
     this.globalMinValue = Math.min(this.globalMinValue, currentMinValue);
     this.globalMaxValue = Math.max(this.globalMaxValue, currentMaxValue);
+  }
+
+  private colorByValue(
+    visualizer: Visualizer,
+    particles: Particles,
+    perAtomArray: Float64Array,
+  ) {
+    this.updateRange(perAtomArray);
+    const colors = colormap({
+      colormap: this.colormap,
+      nshades: COLORMAP_SHADES,
+      format: "float",
+      alpha: 1,
+    });
 
     // Use effective min/max for coloring
     const effectiveMinValue = this.getEffectiveMinValue();
@@ -238,14 +225,62 @@ class ColorModifier extends Modifier {
 
       const color = colors[colorIndex];
       visualizer.setColor(realIndex, {
-        r: 255 * color[0],
-        g: 255 * color[1],
-        b: 255 * color[2],
+        r: MAX_COLOR_CHANNEL * color[0],
+        g: MAX_COLOR_CHANNEL * color[1],
+        b: MAX_COLOR_CHANNEL * color[2],
       });
     });
+  }
+
+  runByProperty = (input: ModifierInput, output: ModifierOutput) => {
+    const { visualizer } = input.renderState;
+    const { particles } = output;
+    if (!visualizer || !particles) return;
+    const { computeName } = this;
+    if (!computeName || !input.computes[computeName]?.isPerAtom)
+      return this.runByType(input, output);
+
+    // Group membership or the streamed per-atom values from the latest frame;
+    // empty until the worker has streamed a newly selected compute.
+    const perAtomArray = perAtomValues(input.frame, computeName).subarray(
+      0,
+      realParticleCount(particles.count, output.imageShifts),
+    );
+
+    this.colorByValue(visualizer, particles, perAtomArray);
     this.previousColoringMethod = "property";
-    return;
   };
+
+  private styleParticles(
+    input: ModifierInput,
+    particles: Particles,
+    visualizer: Visualizer,
+    shifts: ModifierOutput["imageShifts"],
+  ) {
+    const particleStyles = input.renderState.particleStyles;
+    const nativeRadii = input.frame.radii;
+
+    // Periodic images share their atom's ID, so styling the real particles
+    // styles every image too.
+    const count = realParticleCount(particles.count, shifts);
+    for (let i = 0; i < count; i++) {
+      const realIndex = particles.indices[i];
+      const type = particles.types[i];
+      let atomType = particleStyles[type];
+      if (!atomType) {
+        atomType = defaultAtomTypes[type % defaultAtomTypes.length];
+      }
+      const radius = nativeRadii
+        ? nativeRadii[i] * input.renderState.particleRadius
+        : DEFAULT_RADIUS * input.renderState.particleRadius * atomType.radius;
+      visualizer.setRadius(realIndex, radius);
+      visualizer.setColor(realIndex, {
+        r: atomType.color.r,
+        g: atomType.color.g,
+        b: atomType.color.b,
+      });
+    }
+  }
 
   runByType = (
     input: ModifierInput,
@@ -262,31 +297,12 @@ class ColorModifier extends Modifier {
       return;
     }
     const particles = output.particles;
-    const particleStyles = input.renderState.particleStyles;
-    const visualizer = input.renderState.visualizer;
-    const nativeRadii = input.frame.radii;
-
-    // Periodic images share their atom's ID, so styling the real particles
-    // styles every image too.
-    const count = realParticleCount(particles.count, output.imageShifts);
-    for (let i = 0; i < count; i++) {
-      const realIndex = particles.indices[i];
-      const type = particles.types[i];
-      let atomType = particleStyles[type];
-      if (!atomType) {
-        atomType = defaultAtomTypes[type % defaultAtomTypes.length];
-      }
-      const radius = nativeRadii
-        ? nativeRadii[i] * input.renderState.particleRadius
-        : 0.33 * input.renderState.particleRadius * atomType.radius;
-      visualizer.setRadius(realIndex, radius);
-      visualizer.setColor(realIndex, {
-        r: atomType.color.r,
-        g: atomType.color.g,
-        b: atomType.color.b,
-      });
-    }
-
+    this.styleParticles(
+      input,
+      particles,
+      input.renderState.visualizer,
+      output.imageShifts,
+    );
     this.previousColoringMethod = "type";
   };
 

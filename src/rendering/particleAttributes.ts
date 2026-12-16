@@ -5,6 +5,12 @@ import {
   type ShaderMaterial,
 } from "three";
 
+import {
+  MAX_COLOR_CHANNEL,
+  DEFAULT_RADIUS,
+  RGB_CHANNELS,
+} from "./particleStyles";
+
 type Color = { r: number; g: number; b: number };
 type Style = { color: Color; radius: number };
 type AttributeState = {
@@ -26,8 +32,7 @@ const patchedMaterials = new WeakSet<object>();
 
 function replaceRequired(
   source: string,
-  before: string,
-  after: string,
+  { before, after }: { before: string; after: string },
 ): string {
   if (!source.includes(before))
     throw new Error(
@@ -39,24 +44,18 @@ function replaceRequired(
 /** omovi 0.25 uses the same radius expression for drawing and GPU picking. */
 export function applyRadiusAttribute(source: string): string {
   return replaceRequired(
-    replaceRequired(
-      source,
-      "uniform sampler2D radiusTexture;",
-      "attribute float atomRadius;",
-    ),
-    "unpack(texture2D(radiusTexture, textureIndex))",
-    "atomRadius",
+    replaceRequired(source, {
+      before: "uniform sampler2D radiusTexture;",
+      after: "attribute float atomRadius;",
+    }),
+    {
+      before: "unpack(texture2D(radiusTexture, textureIndex))",
+      after: "atomRadius",
+    },
   );
 }
 
-/**
- * Keep this compatibility boundary in one place until omovi exposes instance
- * styles itself. Drawing and picking must consume the same radius attribute.
- * Fail explicitly on incompatible shader changes instead of rendering wrong
- * sizes or leaving click targets on the old texture path.
- */
-export function installParticleAttributes(visualizer: Visualizer): void {
-  if (states.has(visualizer)) return;
+function installShaders(visualizer: Visualizer) {
   const material = visualizer.materials.particles;
   const picking = (
     visualizer as unknown as {
@@ -70,18 +69,16 @@ export function installParticleAttributes(visualizer: Visualizer): void {
       shader.vertexShader = applyRadiusAttribute(shader.vertexShader);
       shader.vertexShader =
         "attribute vec3 atomColor;\nvarying vec3 vAtomColor;\n" +
-        replaceRequired(
-          shader.vertexShader,
-          "void main() {",
-          "void main() {\n vAtomColor = atomColor;",
-        );
+        replaceRequired(shader.vertexShader, {
+          before: "void main() {",
+          after: "void main() {\n vAtomColor = atomColor;",
+        });
       shader.fragmentShader =
         "varying vec3 vAtomColor;\n" +
-        replaceRequired(
-          shader.fragmentShader,
-          "texture2D(colorTexture, textureIndex)",
-          "vec4(vAtomColor, 1.0)",
-        );
+        replaceRequired(shader.fragmentShader, {
+          before: "texture2D(colorTexture, textureIndex)",
+          after: "vec4(vAtomColor, 1.0)",
+        });
       shader.fragmentShader = shader.fragmentShader.replace(
         "uniform sampler2D colorTexture;",
         "",
@@ -95,34 +92,69 @@ export function installParticleAttributes(visualizer: Visualizer): void {
   picking.vertexShader = applyRadiusAttribute(picking.vertexShader);
   material.needsUpdate = true;
   picking.needsUpdate = true;
+}
+
+function styleFor(state: AttributeState, id: number) {
+  let style = state.styles.get(id);
+  if (!style) {
+    style = {
+      color: {
+        r: MAX_COLOR_CHANNEL,
+        g: MAX_COLOR_CHANNEL,
+        b: MAX_COLOR_CHANNEL,
+      },
+      radius: DEFAULT_RADIUS,
+    };
+    state.styles.set(id, style);
+  }
+  return style;
+}
+
+function setColor(state: AttributeState, id: number, color: Color) {
+  styleFor(state, id).color = color;
+  let slot = state.slots.get(id) ?? -1;
+  if (slot >= 0 && state.color) {
+    for (; slot >= 0; slot = state.nextSlot![slot])
+      state.color.setXYZ(
+        slot,
+        color.r / MAX_COLOR_CHANNEL,
+        color.g / MAX_COLOR_CHANNEL,
+        color.b / MAX_COLOR_CHANNEL,
+      );
+    state.color.needsUpdate = true;
+  }
+}
+
+function setRadius(
+  state: AttributeState,
+  { id, radius }: { id: number; radius: number },
+) {
+  styleFor(state, id).radius = radius;
+  let slot = state.slots.get(id) ?? -1;
+  if (slot >= 0 && state.radius) {
+    for (; slot >= 0; slot = state.nextSlot![slot])
+      state.radius.setX(slot, state.hidden?.[slot] ? 0 : radius);
+    state.radius.needsUpdate = true;
+  }
+}
+
+/**
+ * Keep this compatibility boundary in one place until omovi exposes instance
+ * styles itself. Drawing and picking must consume the same radius attribute.
+ * Fail explicitly on incompatible shader changes instead of rendering wrong
+ * sizes or leaving click targets on the old texture path.
+ */
+export function installParticleAttributes(visualizer: Visualizer): void {
+  if (states.has(visualizer)) return;
+  installShaders(visualizer);
   const state: AttributeState = { styles: new Map(), slots: new Map() };
   states.set(visualizer, state);
-  const styleFor = (id: number) => {
-    let style = state.styles.get(id);
-    if (!style) {
-      style = { color: { r: 255, g: 255, b: 255 }, radius: 0.33 };
-      state.styles.set(id, style);
-    }
-    return style;
-  };
   visualizer.setColor = (id, color) => {
-    styleFor(id).color = color;
-    let slot = state.slots.get(id) ?? -1;
-    if (slot >= 0 && state.color) {
-      for (; slot >= 0; slot = state.nextSlot![slot])
-        state.color.setXYZ(slot, color.r / 255, color.g / 255, color.b / 255);
-      state.color.needsUpdate = true;
-    }
+    setColor(state, id, color);
     visualizer.forceRender = true;
   };
   visualizer.setRadius = (id, radius) => {
-    styleFor(id).radius = radius;
-    let slot = state.slots.get(id) ?? -1;
-    if (slot >= 0 && state.radius) {
-      for (; slot >= 0; slot = state.nextSlot![slot])
-        state.radius.setX(slot, state.hidden?.[slot] ? 0 : radius);
-      state.radius.needsUpdate = true;
-    }
+    setRadius(state, { id, radius });
     visualizer.forceRender = true;
   };
 }
@@ -140,8 +172,8 @@ export function syncParticleAttributes(
     state.nextSlot = new Int32Array(particles.capacity);
     state.count = -1;
     state.color = new InstancedBufferAttribute(
-      new Float32Array(particles.capacity * 3),
-      3,
+      new Float32Array(particles.capacity * RGB_CHANNELS),
+      RGB_CHANNELS,
     ).setUsage(DynamicDrawUsage);
     state.radius = new InstancedBufferAttribute(
       new Float32Array(particles.capacity),
@@ -169,9 +201,18 @@ export function syncParticleAttributes(
     state.nextSlot![i] = state.slots.get(id) ?? -1;
     state.slots.set(id, i);
     const style = state.styles.get(id);
-    const color = style?.color ?? { r: 255, g: 255, b: 255 };
-    state.color!.setXYZ(i, color.r / 255, color.g / 255, color.b / 255);
-    state.radius!.setX(i, style?.radius ?? 0.33);
+    const color = style?.color ?? {
+      r: MAX_COLOR_CHANNEL,
+      g: MAX_COLOR_CHANNEL,
+      b: MAX_COLOR_CHANNEL,
+    };
+    state.color!.setXYZ(
+      i,
+      color.r / MAX_COLOR_CHANNEL,
+      color.g / MAX_COLOR_CHANNEL,
+      color.b / MAX_COLOR_CHANNEL,
+    );
+    state.radius!.setX(i, style?.radius ?? DEFAULT_RADIUS);
   }
   // Remove disappeared IDs so repeated runs don't retain unbounded style maps.
   for (const id of state.styles.keys())
@@ -196,14 +237,7 @@ export function setHiddenParticles(
     return;
   const previous = state.hidden;
   if (!hidden && !previous) return;
-  let changed = false;
-  for (let i = 0; i < particles.count; i++) {
-    const hide = hidden ? hidden[i] : 0;
-    if (hide === (previous ? previous[i] : 0)) continue;
-    const radius = state.styles.get(particles.indices[i])?.radius ?? 0.33;
-    state.radius.setX(i, hide ? 0 : radius);
-    changed = true;
-  }
+  const changed = updateVisibility(particles, state, state.radius, hidden);
   if (hidden) {
     const flags = previous ?? new Uint8Array(particles.capacity);
     flags.set(hidden.subarray(0, particles.count));
@@ -215,4 +249,21 @@ export function setHiddenParticles(
     state.radius.needsUpdate = true;
     visualizer.forceRender = true;
   }
+}
+
+function updateVisibility(
+  particles: Particles,
+  { styles, hidden: previous }: AttributeState,
+  radiusAttribute: InstancedBufferAttribute,
+  hidden: Uint8Array | undefined,
+) {
+  let changed = false;
+  for (let i = 0; i < particles.count; i++) {
+    const hide = hidden?.[i] ?? 0;
+    if (hide === (previous?.[i] ?? 0)) continue;
+    const radius = styles.get(particles.indices[i])?.radius ?? DEFAULT_RADIUS;
+    radiusAttribute.setX(i, hide ? 0 : radius);
+    changed = true;
+  }
+  return changed;
 }
