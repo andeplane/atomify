@@ -21,27 +21,13 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-const SettingsModal = ({
+function useStorageSettings({
   open,
   tab,
-  onTabChange,
-  onClose,
-}: SettingsModalProps) => {
-  const theme = useStoreState((state) => state.settings.theme);
-  const renderSettings = useStoreState((state) => state.settings.render);
-  const projects = useStoreState((state) => state.projects.projects);
-  const setTheme = useStoreActions((actions) => actions.settings.setTheme);
-  const changeTheme = (next: typeof theme) => {
-    track("Theme.Change", { theme: next });
-    setTheme(next);
-  };
-  const setRenderSettings = useStoreActions(
-    (actions) => actions.settings.setRender,
-  );
+}: Pick<SettingsModalProps, "open" | "tab">) {
   const projectSizes = useStoreActions(
     (actions) => actions.projects.projectSizes,
   );
-  const ui = useShellUI();
 
   const [estimate, setEstimate] = useState<{
     usage?: number;
@@ -57,32 +43,25 @@ const SettingsModal = ({
       return;
     }
     let mounted = true;
-    if (navigator.storage?.estimate) {
-      navigator.storage
-        .estimate()
-        .then((result) => {
-          if (mounted) {
-            setEstimate({ usage: result.usage, quota: result.quota });
-          }
-        })
-        .catch(() => {});
+    function accept<T>(apply: (value: T) => void) {
+      return (value: T) => {
+        if (mounted) apply(value);
+      };
     }
-    if (navigator.storage?.persisted) {
-      navigator.storage
-        .persisted()
-        .then((value) => {
-          if (mounted) {
-            setPersisted(value);
-          }
-        })
-        .catch(() => {});
-    }
+    navigator.storage
+      ?.estimate?.()
+      .then(
+        accept((result: StorageEstimate) => {
+          setEstimate({ usage: result.usage, quota: result.quota });
+        }),
+      )
+      .catch(() => {});
+    navigator.storage
+      ?.persisted?.()
+      .then(accept(setPersisted))
+      .catch(() => {});
     projectSizes()
-      .then((result) => {
-        if (mounted) {
-          setSizes(result);
-        }
-      })
+      .then(accept(setSizes))
       .catch(() => {});
     return () => {
       mounted = false;
@@ -99,19 +78,28 @@ const SettingsModal = ({
     track("Settings.Storage.Persist", { granted });
   };
 
-  const tabStyle = (key: SettingsTab): CSSProperties => ({
-    padding: "11px 2px",
-    marginRight: 22,
-    border: "none",
-    borderBottom: `2px solid ${tab === key ? "var(--accent)" : "transparent"}`,
-    background: "transparent",
-    cursor: "pointer",
-    fontFamily: "inherit",
-    fontSize: 13.5,
-    fontWeight: tab === key ? 700 : 500,
-    color: tab === key ? "var(--text)" : "var(--text-2)",
-  });
+  const usage = estimate?.usage ?? 0;
+  const quota = estimate?.quota ?? 0;
+  const usagePercent = quota > 0 ? Math.min(100, (100 * usage) / quota) : 0;
 
+  return {
+    estimate,
+    usage,
+    quota,
+    usagePercent,
+    persisted,
+    sizes,
+    togglePersist,
+  };
+}
+
+function GeneralSettings() {
+  const theme = useStoreState((state) => state.settings.theme);
+  const setTheme = useStoreActions((actions) => actions.settings.setTheme);
+  const changeTheme = (next: typeof theme) => {
+    track("Theme.Change", { theme: next });
+    setTheme(next);
+  };
   const themeCardStyle = (mode: "dark" | "light"): CSSProperties => ({
     display: "flex",
     flexDirection: "column",
@@ -123,6 +111,100 @@ const SettingsModal = ({
     background: theme === mode ? "var(--accent-soft)" : "var(--surface-2)",
   });
 
+  return (
+    <>
+      <div
+        style={{
+          fontSize: 13,
+          fontWeight: 600,
+          color: "var(--text)",
+          marginBottom: 10,
+        }}
+      >
+        Theme
+      </div>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "1fr 1fr",
+          gap: 10,
+          marginBottom: 20,
+        }}
+      >
+        <div
+          onClick={() => changeTheme("dark")}
+          style={themeCardStyle("dark")}
+          data-testid="theme-card-dark"
+        >
+          <span
+            style={{
+              width: "100%",
+              height: 44,
+              borderRadius: 8,
+              background: shellPalettes.dark.bg,
+              border: `1px solid ${shellPalettes.dark.swatchBorder}`,
+              display: "block",
+            }}
+          />
+          <span
+            style={{
+              fontSize: 12.5,
+              fontWeight: 600,
+              color: "var(--text)",
+            }}
+          >
+            Dark
+          </span>
+        </div>
+        <div
+          onClick={() => changeTheme("light")}
+          style={themeCardStyle("light")}
+          data-testid="theme-card-light"
+        >
+          <span
+            style={{
+              width: "100%",
+              height: 44,
+              borderRadius: 8,
+              background: shellPalettes.light.bg,
+              border: `1px solid ${shellPalettes.light.swatchBorder}`,
+              display: "block",
+            }}
+          />
+          <span
+            style={{
+              fontSize: 12.5,
+              fontWeight: 600,
+              color: "var(--text)",
+            }}
+          >
+            Light
+          </span>
+        </div>
+      </div>
+      <div
+        style={{
+          padding: "12px 14px",
+          borderRadius: "var(--radius)",
+          background: "var(--surface-2)",
+          border: "1px solid var(--border)",
+          fontSize: 12,
+          color: "var(--text-2)",
+          lineHeight: 1.55,
+        }}
+      >
+        Files autosave as you type. The notebook (JupyterLite) keeps its own
+        theme setting.
+      </div>
+    </>
+  );
+}
+
+function RenderingSettings() {
+  const renderSettings = useStoreState((state) => state.settings.render);
+  const setRenderSettings = useStoreActions(
+    (actions) => actions.settings.setRender,
+  );
   const checkboxRow = (
     key:
       | "showSimulationBox"
@@ -169,9 +251,151 @@ const SettingsModal = ({
     );
   };
 
-  const usage = estimate?.usage ?? 0;
-  const quota = estimate?.quota ?? 0;
-  const usagePercent = quota > 0 ? Math.min(100, (100 * usage) / quota) : 0;
+  return (
+    <>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 2,
+          marginBottom: 16,
+        }}
+      >
+        {checkboxRow("ssao", "Ambient occlusion (SSAO)")}
+        <label
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+            padding: "8px 0",
+            color: "var(--text)",
+            fontSize: 14,
+          }}
+        >
+          Occlusion quality
+          <select
+            data-testid="render-ssao-quality"
+            disabled={!renderSettings.ssao}
+            value={renderSettings.ssaoQuality ?? "detailed"}
+            onChange={(event) =>
+              setRenderSettings({
+                ...renderSettings,
+                ssaoQuality:
+                  event.target.value === "fast" ? "fast" : "detailed",
+              })
+            }
+            style={{
+              background: "var(--surface-2)",
+              color: "var(--text)",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              padding: 8,
+            }}
+          >
+            <option value="detailed">Detailed — smoother shadows</option>
+            <option value="fast">Faster — fewer samples</option>
+          </select>
+        </label>
+        {checkboxRow("showSimulationBox", "Show simulation box")}
+        {checkboxRow("showWalls", "Show walls")}
+        {checkboxRow("orthographic", "Orthographic camera")}
+        {checkboxRow("showScaleBar", "Show scale bar (orthographic camera)")}
+      </div>
+      <div style={{ paddingTop: 14, borderTop: "1px solid var(--border)" }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            fontSize: 13,
+            color: "var(--text-2)",
+            marginBottom: 9,
+          }}
+        >
+          <span>Ambient light intensity</span>
+          <span style={{ color: "var(--text)", fontWeight: 600 }}>
+            {renderSettings.ambientLightIntensity.toFixed(2)}
+          </span>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          data-testid="ambient-light-slider"
+          value={Math.round(renderSettings.ambientLightIntensity * 100)}
+          onChange={(event) =>
+            setRenderSettings({
+              ...renderSettings,
+              ambientLightIntensity: Number(event.target.value) / 100,
+            })
+          }
+          style={{ width: "100%" }}
+        />
+      </div>
+      <div style={{ marginTop: 14 }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            fontSize: 13,
+            color: "var(--text-2)",
+            marginBottom: 9,
+          }}
+        >
+          <span>Point light intensity</span>
+          <span style={{ color: "var(--text)", fontWeight: 600 }}>
+            {renderSettings.pointLightIntensity.toFixed(0)}
+          </span>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={40}
+          data-testid="point-light-slider"
+          value={renderSettings.pointLightIntensity}
+          onChange={(event) =>
+            setRenderSettings({
+              ...renderSettings,
+              pointLightIntensity: Number(event.target.value),
+            })
+          }
+          style={{ width: "100%" }}
+        />
+      </div>
+    </>
+  );
+}
+
+const SettingsModal = ({
+  open,
+  tab,
+  onTabChange,
+  onClose,
+}: SettingsModalProps) => {
+  const projects = useStoreState((state) => state.projects.projects);
+  const ui = useShellUI();
+
+  const {
+    estimate,
+    usage,
+    quota,
+    usagePercent,
+    persisted,
+    sizes,
+    togglePersist,
+  } = useStorageSettings({ open, tab });
+  const tabStyle = (key: SettingsTab): CSSProperties => ({
+    padding: "11px 2px",
+    marginRight: 22,
+    border: "none",
+    borderBottom: `2px solid ${tab === key ? "var(--accent)" : "transparent"}`,
+    background: "transparent",
+    cursor: "pointer",
+    fontFamily: "inherit",
+    fontSize: 13.5,
+    fontWeight: tab === key ? 700 : 500,
+    color: tab === key ? "var(--text)" : "var(--text-2)",
+  });
 
   return (
     <ModalShell
@@ -211,212 +435,8 @@ const SettingsModal = ({
         </button>
       </div>
       <div style={{ padding: "20px 24px 24px" }}>
-        {tab === "general" && (
-          <>
-            <div
-              style={{
-                fontSize: 13,
-                fontWeight: 600,
-                color: "var(--text)",
-                marginBottom: 10,
-              }}
-            >
-              Theme
-            </div>
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 1fr",
-                gap: 10,
-                marginBottom: 20,
-              }}
-            >
-              <div
-                onClick={() => changeTheme("dark")}
-                style={themeCardStyle("dark")}
-                data-testid="theme-card-dark"
-              >
-                <span
-                  style={{
-                    width: "100%",
-                    height: 44,
-                    borderRadius: 8,
-                    background: shellPalettes.dark.bg,
-                    border: `1px solid ${shellPalettes.dark.swatchBorder}`,
-                    display: "block",
-                  }}
-                />
-                <span
-                  style={{
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    color: "var(--text)",
-                  }}
-                >
-                  Dark
-                </span>
-              </div>
-              <div
-                onClick={() => changeTheme("light")}
-                style={themeCardStyle("light")}
-                data-testid="theme-card-light"
-              >
-                <span
-                  style={{
-                    width: "100%",
-                    height: 44,
-                    borderRadius: 8,
-                    background: shellPalettes.light.bg,
-                    border: `1px solid ${shellPalettes.light.swatchBorder}`,
-                    display: "block",
-                  }}
-                />
-                <span
-                  style={{
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    color: "var(--text)",
-                  }}
-                >
-                  Light
-                </span>
-              </div>
-            </div>
-            <div
-              style={{
-                padding: "12px 14px",
-                borderRadius: "var(--radius)",
-                background: "var(--surface-2)",
-                border: "1px solid var(--border)",
-                fontSize: 12,
-                color: "var(--text-2)",
-                lineHeight: 1.55,
-              }}
-            >
-              Files autosave as you type. The notebook (JupyterLite) keeps its
-              own theme setting.
-            </div>
-          </>
-        )}
-
-        {tab === "rendering" && (
-          <>
-            <div
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 2,
-                marginBottom: 16,
-              }}
-            >
-              {checkboxRow("ssao", "Ambient occlusion (SSAO)")}
-              <label
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 12,
-                  padding: "8px 0",
-                  color: "var(--text)",
-                  fontSize: 14,
-                }}
-              >
-                Occlusion quality
-                <select
-                  data-testid="render-ssao-quality"
-                  disabled={!renderSettings.ssao}
-                  value={renderSettings.ssaoQuality ?? "detailed"}
-                  onChange={(event) =>
-                    setRenderSettings({
-                      ...renderSettings,
-                      ssaoQuality:
-                        event.target.value === "fast" ? "fast" : "detailed",
-                    })
-                  }
-                  style={{
-                    background: "var(--surface-2)",
-                    color: "var(--text)",
-                    border: "1px solid var(--border)",
-                    borderRadius: 6,
-                    padding: 8,
-                  }}
-                >
-                  <option value="detailed">Detailed — smoother shadows</option>
-                  <option value="fast">Faster — fewer samples</option>
-                </select>
-              </label>
-              {checkboxRow("showSimulationBox", "Show simulation box")}
-              {checkboxRow("showWalls", "Show walls")}
-              {checkboxRow("orthographic", "Orthographic camera")}
-              {checkboxRow(
-                "showScaleBar",
-                "Show scale bar (orthographic camera)",
-              )}
-            </div>
-            <div
-              style={{ paddingTop: 14, borderTop: "1px solid var(--border)" }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  fontSize: 13,
-                  color: "var(--text-2)",
-                  marginBottom: 9,
-                }}
-              >
-                <span>Ambient light intensity</span>
-                <span style={{ color: "var(--text)", fontWeight: 600 }}>
-                  {renderSettings.ambientLightIntensity.toFixed(2)}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                data-testid="ambient-light-slider"
-                value={Math.round(renderSettings.ambientLightIntensity * 100)}
-                onChange={(event) =>
-                  setRenderSettings({
-                    ...renderSettings,
-                    ambientLightIntensity: Number(event.target.value) / 100,
-                  })
-                }
-                style={{ width: "100%" }}
-              />
-            </div>
-            <div style={{ marginTop: 14 }}>
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  fontSize: 13,
-                  color: "var(--text-2)",
-                  marginBottom: 9,
-                }}
-              >
-                <span>Point light intensity</span>
-                <span style={{ color: "var(--text)", fontWeight: 600 }}>
-                  {renderSettings.pointLightIntensity.toFixed(0)}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={40}
-                data-testid="point-light-slider"
-                value={renderSettings.pointLightIntensity}
-                onChange={(event) =>
-                  setRenderSettings({
-                    ...renderSettings,
-                    pointLightIntensity: Number(event.target.value),
-                  })
-                }
-                style={{ width: "100%" }}
-              />
-            </div>
-          </>
-        )}
+        {tab === "general" && <GeneralSettings />}
+        {tab === "rendering" && <RenderingSettings />}
 
         {tab === "storage" && (
           <>

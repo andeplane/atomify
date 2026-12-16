@@ -40,39 +40,18 @@ interface NewRunModalProps {
   onGoToFiles: () => void;
 }
 
-const NewRunModal = ({
+function useRunScript({
   open,
-  choosingInput: initialChoosing,
-  onClose,
-  onGoToFiles,
-}: NewRunModalProps) => {
-  const active = useStoreState((state) => state.projects.active);
-  const lammps = useEngineState((objects) => objects.lammps);
+  inputScript,
+}: {
+  open: boolean;
+  inputScript?: string;
+}) {
   const readFile = useStoreActions((actions) => actions.projects.readFile);
-  const startRuns = useStoreActions((actions) => actions.projects.startRuns);
-
-  const [choosing, setChoosing] = useState(initialChoosing);
   const [variables, setVariables] = useState<ScriptVariable[]>([]);
   const [drafts, setDrafts] = useState<VarDrafts>({});
   const [kokkos, setKokkos] = useState(false);
   const [loadingScript, setLoadingScript] = useState(false);
-
-  const inputScript = active?.meta.inputScript;
-  const scripts = useMemo(
-    () =>
-      (active?.files ?? []).filter(
-        (file) =>
-          file.type !== "directory" && isScriptFile(file.path, inputScript),
-      ),
-    [active?.files, inputScript],
-  );
-
-  useEffect(() => {
-    if (open) {
-      setChoosing(initialChoosing || !inputScript);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialChoosing]);
 
   // Parse the input script's variables whenever it changes.
   useEffect(() => {
@@ -113,16 +92,51 @@ const NewRunModal = ({
     };
   }, [open, inputScript, readFile]);
 
-  const nextRunNumber = useMemo(() => {
-    let next = 1;
-    for (const run of active?.runs ?? []) {
-      const match = /^run-(\d+)$/.exec(run.runId);
-      if (match) {
-        next = Math.max(next, Number(match[1]) + 1);
-      }
+  return { variables, drafts, setDrafts, kokkos, setKokkos, loadingScript };
+}
+
+function nextRunId(runs: ReadonlyArray<{ runId: string }> = []) {
+  let next = 1;
+  for (const run of runs) {
+    const match = /^run-(\d+)$/.exec(run.runId);
+    if (match) {
+      next = Math.max(next, Number(match[1]) + 1);
     }
-    return next;
-  }, [active?.runs]);
+  }
+  return next;
+}
+
+function NewRunModal({
+  open,
+  choosingInput: initialChoosing,
+  onClose,
+  onGoToFiles,
+}: NewRunModalProps) {
+  const active = useStoreState((state) => state.projects.active);
+  const lammps = useEngineState((objects) => objects.lammps);
+  const startRuns = useStoreActions((actions) => actions.projects.startRuns);
+
+  const [choosing, setChoosing] = useState(initialChoosing);
+  const inputScript = active?.meta.inputScript;
+  const scripts = useMemo(
+    () =>
+      (active?.files ?? []).filter(
+        (file) =>
+          file.type !== "directory" && isScriptFile(file.path, inputScript),
+      ),
+    [active?.files, inputScript],
+  );
+
+  useEffect(() => {
+    if (open) {
+      setChoosing(initialChoosing || !inputScript);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialChoosing]);
+
+  const { variables, drafts, setDrafts, kokkos, setKokkos, loadingScript } =
+    useRunScript({ open, inputScript });
+  const nextRunNumber = useMemo(() => nextRunId(active?.runs), [active?.runs]);
 
   const threads = defaultThreadCount();
   // The serial engine (Safari, or any page without cross-origin isolation)
@@ -432,6 +446,6 @@ const NewRunModal = ({
       </div>
     </ModalShell>
   );
-};
+}
 
 export default NewRunModal;
