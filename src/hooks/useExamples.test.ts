@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   exampleUrlResolver,
+  loadExamples,
   resolveExamples,
   type Example,
 } from "./useExamples";
+
+vi.mock("../utils/metrics", () => ({ track: vi.fn() }));
 
 const DOC = "https://andeplane.github.io/atomify/?examplesUrl=x";
 const RAW =
@@ -59,7 +62,10 @@ describe("exampleUrlResolver", () => {
 
 describe("resolveExamples", () => {
   it("keeps an analysisScript that is a listed file as a plain name", () => {
-    const [resolved] = resolveExamples({ examples: [example()] }, RAW, DOC);
+    const [resolved] = resolveExamples(
+      { examples: [example()] },
+      { examplesUrl: RAW, documentUrl: DOC },
+    );
     expect(resolved.analysisScript).toBe("msd.ipynb");
     expect(resolved.files[1].url).toBe(
       "https://raw.githubusercontent.com/someone/my-examples/main/msd/msd.ipynb",
@@ -74,8 +80,7 @@ describe("resolveExamples", () => {
       {
         examples: [example({ analysisScript: "msd/other.ipynb", files: [] })],
       },
-      RAW,
-      DOC,
+      { examplesUrl: RAW, documentUrl: DOC },
     );
     expect(resolved.analysisScript).toBe(
       "https://raw.githubusercontent.com/someone/my-examples/main/msd/other.ipynb",
@@ -84,7 +89,57 @@ describe("resolveExamples", () => {
 
   it("does not mutate the input", () => {
     const input = example();
-    resolveExamples({ examples: [input] }, RAW, DOC);
+    resolveExamples(
+      { examples: [input] },
+      { examplesUrl: RAW, documentUrl: DOC },
+    );
     expect(input.files[0].url).toBe("msd/msd.in");
+  });
+});
+
+describe("loading example libraries", () => {
+  const bundled = "examples/examples.json";
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function retryWithDefaults() {
+    const fetch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ title: "Bundled" })),
+      );
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("window", { location: { href: DOC } });
+    return fetch;
+  }
+
+  it("falls back to the bundled examples and explains a failing custom library", async () => {
+    const fetch = retryWithDefaults();
+    const result = await loadExamples(RAW);
+    expect(result.title).toBe("Bundled");
+    expect(result.loading).toBe(false);
+    expect(result.error).toContain(RAW);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([RAW, bundled]);
+  });
+
+  it("retries the default library without a custom library warning", async () => {
+    const fetch = retryWithDefaults();
+    const result = await loadExamples(bundled);
+    expect(result.error).toBeUndefined();
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([bundled, bundled]);
+  });
+
+  it("propagates the final failure when both requests fail", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockRejectedValueOnce(new Error("custom"))
+        .mockRejectedValueOnce(new Error("bundled unavailable")),
+    );
+    await expect(loadExamples(RAW)).rejects.toThrow("bundled unavailable");
   });
 });
