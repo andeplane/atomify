@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import {
-  useEngine,
-  useEngineState,
-  useStoreActions,
-  useStoreState,
-} from "../hooks";
+import { useEngine, useEngineState, useStoreActions } from "../hooks";
 // The atomify wasm build is a multithreaded KOKKOS/pthreads module that must
 // run inside a Web Worker (it cannot initialize on the main thread). It is
 // owned by LammpsWorkerProxy, which spawns the worker (lammps.worker.ts) and
@@ -13,32 +8,21 @@ import {
 // registered in the EngineRegistry, not the store.
 // See src/wasm/LammpsWorkerProxy.ts.
 import { LammpsWorkerProxy } from "../wasm/LammpsWorkerProxy";
+import { useViewportShortcuts } from "./useViewportShortcuts";
 import { useShellUI } from "../shell/ShellContext";
 import { time_event, track } from "../utils/metrics";
 
-const SimulationComponent = () => {
+const DOWNLOAD_PROGRESS = { started: 0.3, loaded: 0.6 };
+
+function SimulationComponent() {
   const engine = useEngine();
   const lammps = useEngineState((objects) => objects.lammps);
-  const setPaused = useStoreActions((actions) => actions.simulation.setPaused);
-  const simulationSettings = useStoreState(
-    (state) => state.settings.simulation,
-  );
-  const setSimulationSettings = useStoreActions(
-    (actions) => actions.settings.setSimulation,
-  );
-  const running = useStoreState((state) => state.simulation.running);
   const addLammpsOutput = useStoreActions(
     (actions) => actions.simulation.addLammpsOutput,
   );
-  const liveViewportVisible = useStoreState(
-    (state) => state.app.liveViewportVisible,
-  );
-  const visualizer = useEngineState((objects) => objects.visualizer);
   // Hook-based toasts: antd's static notification functions don't render
   // under React 19 (see ShellContext.tsx). Mounted inside ShellUIContext.
   const { notify } = useShellUI();
-  const panMode = useStoreState((state) => state.render.panMode);
-  const setPanMode = useStoreActions((actions) => actions.render.setPanMode);
   const setEngineError = useStoreActions(
     (actions) => actions.app.setEngineError,
   );
@@ -60,102 +44,7 @@ const SimulationComponent = () => {
     [addLammpsOutput],
   );
 
-  useEffect(() => {
-    const onKeyDown = (ev: KeyboardEvent) => {
-      // Shortcuts belong to the viewport, not text entry or modal controls.
-      const path = ev.composedPath();
-      const interacting = path.some(
-        (target) =>
-          target instanceof HTMLElement &&
-          (target.isContentEditable ||
-            target.matches(
-              'input, textarea, select, button, a[href], [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="slider"], [role="spinbutton"]',
-            )),
-      );
-      if (
-        !liveViewportVisible ||
-        interacting ||
-        ev.defaultPrevented ||
-        ev.isComposing ||
-        ev.repeat ||
-        ev.ctrlKey ||
-        ev.metaKey ||
-        ev.altKey ||
-        document.querySelector(
-          '[role="dialog"][aria-modal="true"], dialog[open]',
-        )
-      ) {
-        return;
-      }
-
-      const syncFrequencyMap = {
-        "1": 1,
-        "2": 2,
-        "3": 4,
-        "4": 6,
-        "5": 10,
-        "6": 20,
-        "7": 50,
-        "8": 100,
-        "9": 200,
-      };
-      if (Object.keys(syncFrequencyMap).indexOf(ev.key) >= 0) {
-        const value: number =
-          syncFrequencyMap[ev.key as keyof typeof syncFrequencyMap];
-        setSimulationSettings({ ...simulationSettings, speed: value });
-        notify.info({
-          message: `Setting simulation speed to ${value}.`,
-        });
-      }
-
-      if (running && ev.key === " ") {
-        ev.preventDefault();
-        // The engine proxy owns the paused state; toggle what it reports.
-        setPaused(!(lammps?.isPaused() ?? false));
-      }
-
-      if (ev.key === "c" && !ev.metaKey && !ev.ctrlKey) {
-        if (!visualizer) return;
-        const cameraPosition = visualizer.getCameraPosition();
-        const cameraTarget = visualizer.getCameraTarget();
-        const output = `#/camera position ${cameraPosition.x.toFixed(1)} ${cameraPosition.y.toFixed(1)} ${cameraPosition.z.toFixed(1)}\n#/camera target ${cameraTarget.x.toFixed(1)} ${cameraTarget.y.toFixed(1)} ${cameraTarget.z.toFixed(1)}`;
-        void navigator.clipboard.writeText(output);
-        notify.info({
-          message: "Copied camera position and target to clipboard.",
-        });
-      }
-
-      if (ev.key === "p" || ev.key === "P") {
-        setPanMode(!panMode);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    lammps,
-    running,
-    liveViewportVisible,
-    visualizer,
-    notify,
-    setPaused,
-    panMode,
-    setPanMode,
-    setSimulationSettings,
-    simulationSettings,
-  ]);
-
-  // P only works while the live viewport is visible, so leave pan mode
-  // there too: otherwise a view-only run's 3D view would keep panning on
-  // left-drag with no way to switch it back.
-  useEffect(() => {
-    if (!liveViewportVisible && panMode) setPanMode(false);
-  }, [liveViewportVisible, panMode, setPanMode]);
-
-  // The speed setting is how often the engine syncs (and streams a frame).
-  // The proxy owns the value and forwards changes to the worker.
-  useEffect(() => {
-    lammps?.setSyncFrequency(simulationSettings.speed);
-  }, [lammps, simulationSettings.speed]);
+  useViewportShortcuts(lammps, notify);
 
   useEffect(() => {
     // The registered engine outlives this component, so a remount doesn't
@@ -168,7 +57,7 @@ const SimulationComponent = () => {
     setStatus({
       title: "Downloading LAMMPS ...",
       text: "",
-      progress: 0.3,
+      progress: DOWNLOAD_PROGRESS.started,
     });
     time_event("WASM.Load");
     // The atomify wasm build is a multithreaded KOKKOS/pthreads + ASYNCIFY
@@ -205,7 +94,7 @@ const SimulationComponent = () => {
         setStatus({
           title: "Downloading LAMMPS ...",
           text: "",
-          progress: 0.6,
+          progress: DOWNLOAD_PROGRESS.loaded,
         });
         engine.setLammps(proxy);
         setStatus(undefined);
@@ -224,5 +113,5 @@ const SimulationComponent = () => {
       });
   }, [engine, lammps, onPrint, setStatus, setEngineError, notify]);
   return <></>;
-};
+}
 export default SimulationComponent;

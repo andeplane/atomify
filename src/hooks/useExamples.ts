@@ -54,8 +54,7 @@ export function exampleUrlResolver(
 /** Turns a raw examples.json document into fully resolved examples. */
 export function resolveExamples(
   data: { baseUrl?: string; examples?: Example[] },
-  examplesUrl: string,
-  documentUrl?: string,
+  { examplesUrl, documentUrl }: { examplesUrl: string; documentUrl?: string },
 ): Example[] {
   const resolve = exampleUrlResolver(examplesUrl, data.baseUrl, documentUrl);
   return (data.examples ?? []).map((example) => {
@@ -91,9 +90,10 @@ async function fetchExamples(examplesUrl: string): Promise<{
   const title: string = data["title"] || "Examples";
 
   let description = "";
-  if (data["descriptionFile"]) {
+  const { descriptionFile } = data;
+  if (descriptionFile) {
     const resolve = exampleUrlResolver(examplesUrl, data["baseUrl"]);
-    const descriptionResponse = await fetch(resolve(data["descriptionFile"]), {
+    const descriptionResponse = await fetch(resolve(descriptionFile), {
       cache: "no-store",
     });
     if (descriptionResponse.ok) {
@@ -101,9 +101,26 @@ async function fetchExamples(examplesUrl: string): Promise<{
     }
   }
 
-  const examples = resolveExamples(data, examplesUrl);
+  const examples = resolveExamples(data, { examplesUrl });
   track("Examples.Fetch", { examplesUrl });
   return { title, description, examples };
+}
+
+/** Preserve the default retry even when the bundled library was requested initially. */
+export async function loadExamples(examplesUrl: string): Promise<ExamplesData> {
+  try {
+    return { ...(await fetchExamples(examplesUrl)), loading: false };
+  } catch {
+    const defaults = await fetchExamples(DEFAULT_EXAMPLES_URL);
+    return {
+      ...defaults,
+      loading: false,
+      error:
+        examplesUrl === DEFAULT_EXAMPLES_URL
+          ? undefined
+          : `Could not fetch examples from ${examplesUrl}. Showing the defaults.`,
+    };
+  }
 }
 
 export function useExamples(): ExamplesData {
@@ -116,43 +133,22 @@ export function useExamples(): ExamplesData {
 
   useEffect(() => {
     let mounted = true;
-    void (async () => {
-      const params = new URLSearchParams(window.location.search);
-      const examplesUrl = params.get("examplesUrl") ?? DEFAULT_EXAMPLES_URL;
-      try {
-        const data = await fetchExamples(examplesUrl);
-        if (mounted) {
-          setState({ ...data, loading: false });
-        }
-      } catch {
-        // Fall back to the bundled examples when a custom URL fails.
-        try {
-          const data = await fetchExamples(DEFAULT_EXAMPLES_URL);
-          if (mounted) {
-            setState({
-              ...data,
-              loading: false,
-              error:
-                examplesUrl === DEFAULT_EXAMPLES_URL
-                  ? undefined
-                  : `Could not fetch examples from ${examplesUrl}. Showing the defaults.`,
-            });
-          }
-        } catch (fallbackError) {
-          if (mounted) {
-            setState((previous) => ({
-              ...previous,
-              loading: false,
-              error: `Could not load the example library: ${
-                fallbackError instanceof Error
-                  ? fallbackError.message
-                  : String(fallbackError)
-              }`,
-            }));
-          }
-        }
-      }
-    })();
+    const params = new URLSearchParams(window.location.search);
+    const examplesUrl = params.get("examplesUrl") ?? DEFAULT_EXAMPLES_URL;
+    void loadExamples(examplesUrl).then(
+      (data) => {
+        if (mounted) setState(data);
+      },
+      (error: unknown) => {
+        if (!mounted) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setState((previous) => ({
+          ...previous,
+          loading: false,
+          error: `Could not load the example library: ${message}`,
+        }));
+      },
+    );
     return () => {
       mounted = false;
     };
