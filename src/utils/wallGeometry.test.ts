@@ -34,6 +34,33 @@ describe("wallGeometry", () => {
       },
     );
 
+    it.each([
+      { which: 0, normal: [1, 0, 0], center: [4, 12, 18], size: [20, 30] },
+      { which: 1, normal: [-1, 0, 0], center: [4, 12, 18], size: [20, 30] },
+      { which: 2, normal: [0, 1, 0], center: [6, 4, 18], size: [10, 30] },
+      { which: 3, normal: [0, -1, 0], center: [6, 4, 18], size: [10, 30] },
+      { which: 4, normal: [0, 0, 1], center: [6, 12, 4], size: [10, 20] },
+      { which: 5, normal: [0, 0, -1], center: [6, 12, 4], size: [10, 20] },
+    ])(
+      "orients wall $which inward on a non-cubic box",
+      ({ which, normal, center, size }) => {
+        const mesh = createWallMesh(
+          { which, style: 1, position: 4, cutoff: 2.5 },
+          new THREE.Matrix3().set(10, 0, 0, 0, 20, 0, 0, 0, 30),
+          new THREE.Vector3(1, 2, 3),
+          3,
+        );
+        const { width, height } = (mesh.geometry as THREE.PlaneGeometry)
+          .parameters;
+        expect([width, height]).toEqual(size);
+        expect(mesh.position.toArray()).toEqual(center);
+        const facing = new THREE.Vector3(0, 0, 1).applyQuaternion(
+          mesh.quaternion,
+        );
+        expect(facing.distanceTo(new THREE.Vector3(...normal))).toBeCloseTo(0);
+      },
+    );
+
     it("should create correct 2D mesh for XLO wall", () => {
       const wall: Wall = { which: 0, style: 1, position: -10, cutoff: 2.5 };
       const mesh = createWallMesh(wall, cellMatrix, origin, 2);
