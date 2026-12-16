@@ -39,15 +39,15 @@ import {
   type RunMeta,
 } from "../storage";
 import { continuationScript } from "../utils/continuation";
-import { applyVariableOverrides } from "../utils/scriptVariables";
 import {
-  injectKokkosOptIn,
-  prepareScriptForSerialStyles,
-  scriptOptsIntoKokkos,
-} from "../utils/kokkos";
-import { prepareGroupInspection } from "../utils/lammpsGroups";
+  prepareEngineInputs,
+  prepareVarsScript,
+  type RunInputFile,
+} from "./runInputs";
 import { time_event, track } from "../utils/metrics";
 import { CANCEL_MESSAGE } from "../wasm/LammpsWorkerProxy";
+
+export { prepareEngineInputs, prepareVarsScript, type RunInputFile };
 
 /** A claimed run, ready to execute. */
 export interface RunPlan {
@@ -123,6 +123,10 @@ export interface RunHost {
 
 export type StopReason = "canceled" | "failed" | "completed";
 
+const MS_PER_SECOND = 1000;
+const RATE_DECIMALS = 3;
+const FAILED: StopReason = "failed";
+
 /** Files ≤ this size stream to storage during the run; larger wait for the end. */
 const MID_RUN_COPY_CAP = 4 * 1024 * 1024;
 const MID_RUN_COPY_INTERVAL_MS = 3000;
@@ -142,7 +146,13 @@ export const STORAGE_FULL_RUN_ERROR =
   "Browser storage is full — free space in Settings > Storage.";
 
 /** The toast for a run that hit the storage quota. */
-export function storageFullNotice(runId: string, projectName: string): string {
+export function storageFullNotice({
+  runId,
+  projectName,
+}: {
+  runId: string;
+  projectName: string;
+}): string {
   return (
     `Browser storage is full: run #${runId.replace(/^run-0*/, "")} of ` +
     `"${projectName}" failed and kept partial outputs. Free space in ` +
@@ -151,92 +161,14 @@ export function storageFullNotice(runId: string, projectName: string): string {
 }
 
 /** The engine workdir of a fresh run: its own run directory, by construction. */
-export function runWorkdirId(dirName: string, runId: string): string {
+export function runWorkdirId({
+  dirName,
+  runId,
+}: {
+  dirName: string;
+  runId: string;
+}): string {
   return `${dirName}/${RUNS_DIR}/${runId}`;
-}
-
-/** One input file of a run, as read from its snapshot. */
-export interface RunInputFile {
-  fileName: string;
-  content: string | Uint8Array;
-}
-
-/**
- * The files a fresh run writes into its engine workdir.
- *
- * KOKKOS is opt-in per simulation (a `suffix kk` line in the input script,
- * see utils/kokkos.ts). Scripts that don't opt in get every text input
- * preprocessed so their styles run serially under the always-on `-sf kk`
- * module, and every text input gets the group-inspection hooks. Binary inputs
- * (restart files, .npy…) are written byte-exact. Returns null when the input
- * script is not among the inputs (or is not text).
- */
-export function prepareEngineInputs(
-  inputs: RunInputFile[],
-  inputScript: string,
-  useKokkos: boolean,
-  /**
-   * False for the serial (non-KOKKOS) engine: it starts without `-sf kk`, so
-   * scripts need no serial-style rewriting and no opt-in is injected.
-   */
-  kokkosEngine = true,
-): {
-  files: RunInputFile[];
-  /** The input script as the user wrote it (plus an injected opt-in). */
-  script: string;
-  /** The input script as the engine runs it. */
-  runScript: string;
-} | null {
-  const main = inputs.find((file) => file.fileName === inputScript);
-  if (!main || typeof main.content !== "string") {
-    return null;
-  }
-  const script =
-    useKokkos && kokkosEngine ? injectKokkosOptIn(main.content) : main.content;
-  const kokkos = scriptOptsIntoKokkos(script);
-  const engineText = (content: string, isMainScript: boolean) =>
-    prepareGroupInspection(
-      kokkos || !kokkosEngine
-        ? content
-        : prepareScriptForSerialStyles(content, { isMainScript }),
-    );
-  const files = inputs.map((file): RunInputFile => {
-    if (file === main) {
-      return { fileName: file.fileName, content: engineText(script, true) };
-    }
-    return typeof file.content === "string"
-      ? { fileName: file.fileName, content: engineText(file.content, false) }
-      : file;
-  });
-  return { files, script, runScript: engineText(script, true) };
-}
-
-/**
- * Applies a run's variable overrides by writing a copy of the input script
- * with the definition lines rewritten (applyVariableOverrides) into the
- * engine workdir, and returns the name of the script to execute (the input
- * script itself without vars). The project's script never changes.
- */
-export function prepareVarsScript(
-  run: {
-    workdirId: string;
-    inputScript: string;
-    vars?: Record<string, number>;
-  },
-  inputScriptContent: string,
-  engine: Pick<LammpsWeb, "writeFile">,
-): string {
-  if (!run.vars || Object.keys(run.vars).length === 0) {
-    return run.inputScript;
-  }
-
-  const wrapperFileName = `_wrapper_${run.inputScript}`;
-  engine.writeFile(
-    `/${run.workdirId}/${wrapperFileName}`,
-    applyVariableOverrides(inputScriptContent, run.vars),
-  );
-
-  return wrapperFileName;
 }
 
 /** Post-run metrics for Simulation.Stop. */
@@ -254,7 +186,9 @@ export function collectRunMetrics(
   return {
     timesteps,
     timestepsPerSecond:
-      durationSeconds > 0 ? (timesteps / durationSeconds).toFixed(3) : "0.000",
+      durationSeconds > 0
+        ? (timesteps / durationSeconds).toFixed(RATE_DECIMALS)
+        : "0.000",
     numAtoms: engine.getNumAtoms(),
     computes: computeNames,
   };
@@ -265,16 +199,39 @@ export function stopReasonOf(errorMessage: string | undefined): StopReason {
   if (!errorMessage) {
     return "completed";
   }
-  return errorMessage.includes(CANCEL_MESSAGE) ? "canceled" : "failed";
+  return errorMessage.includes(CANCEL_MESSAGE) ? "canceled" : FAILED;
 }
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+interface EngineScript {
+  scriptPath: string;
+  script?: string;
+}
+
 interface EngineResult {
   stopReason: StopReason;
   errorMessage?: string;
+}
+
+async function writeOutputs(
+  { storage, dirName, meta }: RunPlan,
+  files: { path: string; bytes: Uint8Array }[],
+  inputFiles: ReadonlySet<string>,
+) {
+  const runDir = `${RUNS_DIR}/${meta.id}`;
+  for (const file of files) {
+    if (RUN_INTERNAL_FILE.test(file.path) || inputFiles.has(file.path)) {
+      continue;
+    }
+    await storage.write(
+      dirName,
+      `${runDir}/${file.path}`,
+      bytesToWriteContent(file.path, file.bytes),
+    );
+  }
 }
 
 export class RunController {
@@ -294,7 +251,7 @@ export class RunController {
     const runId = plan.meta.id;
     const runDir = `${RUNS_DIR}/${runId}`;
     const workdirId =
-      plan.continuation?.workdirId ?? runWorkdirId(dirName, runId);
+      plan.continuation?.workdirId ?? runWorkdirId({ dirName, runId });
     // The engine wrote the snapshotted inputs into its FS itself — possibly
     // preprocessed (kokkos suffix rewriting) — so copying them back would
     // overwrite the pristine snapshot with mangled text and break run
@@ -315,20 +272,13 @@ export class RunController {
           `/${workdirId}`,
           maxBytes,
         );
-        for (const file of snapshot.files) {
-          if (RUN_INTERNAL_FILE.test(file.path) || inputFiles.has(file.path)) {
-            continue;
-          }
-          await storage.write(
-            dirName,
-            `${runDir}/${file.path}`,
-            bytesToWriteContent(file.path, file.bytes),
-          );
-        }
+        await writeOutputs(plan, snapshot.files, inputFiles);
       } catch (error) {
         if (isQuotaExceededError(error)) {
           storageFull = true;
-          host.notice(storageFullNotice(runId, plan.projectName));
+          host.notice(
+            storageFullNotice({ runId, projectName: plan.projectName }),
+          );
           return;
         }
         host.notice(
@@ -345,49 +295,24 @@ export class RunController {
       result = await this.runInEngine(plan, workdirId);
     } catch (error) {
       // Unexpected (e.g. the snapshot could not be read): the run never ran.
-      result = { stopReason: "failed", errorMessage: errorText(error) };
+      result = { stopReason: FAILED, errorMessage: errorText(error) };
     } finally {
       clearInterval(interval);
     }
 
     await copyOutputs(undefined);
-    // This wasm build streams LAMMPS output to stdout instead of writing a
-    // log file; persist the captured console as the run's log.lammps
-    // (ADR-003 §4.6 renders finished-run consoles from it). A log the engine
-    // did write itself wins. The source is the UNCAPPED console, not the
-    // display buffer (capped at 2000 lines): long runs must keep their header
-    // and thermo columns.
     try {
-      const logPath = `${runDir}/log.lammps`;
-      const engineLog = await storage.stat(dirName, logPath);
-      const fullLog = host.fullConsole();
-      if (!engineLog && fullLog.length > 0) {
-        await storage.write(dirName, logPath, fullLog.join("\n") + "\n");
-      }
+      await this.persistConsole(plan, runDir);
     } catch (error) {
-      // The log is a convenience copy; never fail the run over it — unless
-      // storage is full, in which case the outputs are incomplete too.
+      // Persisting the log is best effort unless the output quota is full.
       storageFull ||= isQuotaExceededError(error);
     }
 
-    const { stopReason, errorMessage } = result;
     const existing = await readRunMeta(storage, dirName, runId);
-    let meta: RunMeta = {
-      ...(existing ?? plan.meta),
-      status: storageFull ? "failed" : stopReason,
-      finishedAt: new Date().toISOString(),
-      error: storageFull
-        ? STORAGE_FULL_RUN_ERROR
-        : stopReason === "failed"
-          ? errorMessage
-          : undefined,
-      stats: {
-        timesteps: engine.getTimesteps(),
-        numAtoms: engine.getNumAtoms(),
-        wallSeconds:
-          (Date.now() - new Date(plan.meta.startedAt).getTime()) / 1000,
-      },
-    };
+    let meta = this.finalMetadata(existing ?? plan.meta, result, {
+      startedAt: plan.meta.startedAt,
+      storageFull,
+    });
     try {
       await writeRunMeta(storage, dirName, meta);
     } catch (error) {
@@ -397,10 +322,53 @@ export class RunController {
       // Not even run.json fits: it stays "running" on disk until
       // reconcileRuns marks it interrupted; the caller's notice says why.
       storageFull = true;
-      meta = { ...meta, status: "failed", error: STORAGE_FULL_RUN_ERROR };
+      meta = { ...meta, status: FAILED, error: STORAGE_FULL_RUN_ERROR };
     }
 
-    const frame = storageFull ? null : await host.captureFrame();
+    if (!storageFull) await this.persistFrame(plan, runDir);
+    return { meta, storageFull, workdirId };
+  }
+
+  private finalMetadata(
+    previous: RunMeta,
+    { stopReason, errorMessage }: EngineResult,
+    { startedAt, storageFull }: { startedAt: string; storageFull: boolean },
+  ): RunMeta {
+    return {
+      ...previous,
+      status: storageFull ? FAILED : stopReason,
+      finishedAt: new Date().toISOString(),
+      error: storageFull
+        ? STORAGE_FULL_RUN_ERROR
+        : stopReason === FAILED
+          ? errorMessage
+          : undefined,
+      stats: {
+        timesteps: this.engine.getTimesteps(),
+        numAtoms: this.engine.getNumAtoms(),
+        wallSeconds:
+          (Date.now() - new Date(startedAt).getTime()) / MS_PER_SECOND,
+      },
+    };
+  }
+
+  private async persistConsole({ storage, dirName }: RunPlan, runDir: string) {
+    // This wasm build streams LAMMPS output to stdout instead of writing a
+    // log file; persist the captured console as the run's log.lammps
+    // (ADR-003 §4.6 renders finished-run consoles from it). A log the engine
+    // did write itself wins. The source is the UNCAPPED console, not the
+    // display buffer (capped at 2000 lines): long runs must keep their header
+    // and thermo columns.
+    const logPath = `${runDir}/log.lammps`;
+    const engineLog = await storage.stat(dirName, logPath);
+    const fullLog = this.host.fullConsole();
+    if (!engineLog && fullLog.length > 0) {
+      await storage.write(dirName, logPath, fullLog.join("\n") + "\n");
+    }
+  }
+
+  private async persistFrame({ storage, dirName }: RunPlan, runDir: string) {
+    const frame = await this.host.captureFrame();
     if (frame) {
       try {
         await storage.write(dirName, `${runDir}/.atomify/frame.png`, frame);
@@ -408,7 +376,72 @@ export class RunController {
         // Frame capture is decorative; never fail the run over it.
       }
     }
-    return { meta, storageFull, workdirId };
+  }
+
+  private async loadScript(
+    plan: RunPlan,
+    workdirId: string,
+  ): Promise<EngineScript | EngineResult> {
+    const { engine, host } = this;
+    const workdir = `/${workdirId}`;
+    if (plan.continuation) {
+      const wrapper = continuationScript(plan.continuation.steps);
+      host.setLastError(undefined);
+      const scriptPath = `${workdir}/${CONTINUE_WRAPPER}`;
+      engine.writeFile(scriptPath, wrapper);
+      return { scriptPath };
+    }
+    const inputs: RunInputFile[] = [];
+    for (const fileName of plan.meta.inputFiles ?? []) {
+      inputs.push({
+        fileName,
+        content: await plan.storage.read(
+          plan.dirName,
+          `${RUNS_DIR}/${plan.meta.id}/${fileName}`,
+        ),
+      });
+    }
+    host.setLastError(undefined);
+    const prepared = prepareEngineInputs(
+      inputs,
+      plan.meta.inputScript,
+      plan.useKokkos,
+      engine.multithreaded !== false,
+    );
+    if (!prepared) {
+      // Guard before Simulation.Start/time_event fire: an aborted run must
+      // not leave an unmatched Start or a stale Stop timer that would be
+      // charged to the next run.
+      const message = `Input script ${plan.meta.inputScript} was not found among the simulation files.`;
+      host.setLastError(message);
+      return { stopReason: FAILED, errorMessage: message };
+    }
+    host.beginFreshRun(workdirId);
+    // mkdir -p in the engine FS: an existing directory is fine.
+    engine.mkdir(workdir);
+    // Dynamic bonds are per simulation; the script's `#/bond` directives
+    // register them again below.
+    engine.clearBondDistances();
+    engine.setBuildNeighborlist(false);
+    engine.chdir(workdir);
+    for (const file of prepared.files) {
+      engine.writeFile(`${workdir}/${file.fileName}`, file.content);
+    }
+    track("Simulation.New", { simulationId: plan.exampleId ?? plan.dirName });
+    // `start` resets LAMMPS for the new simulation (runFile itself starts
+    // the run unpaused: the proxy owns run control).
+    engine.start();
+
+    const scriptPath = `${workdir}/${prepareVarsScript(
+      {
+        workdirId,
+        inputScript: plan.meta.inputScript,
+        vars: plan.meta.vars,
+      },
+      prepared.runScript,
+      engine,
+    )}`;
+    return { script: prepared.script, scriptPath };
   }
 
   /** Load the run into the engine, run it, and settle the UI state. */
@@ -417,10 +450,9 @@ export class RunController {
     workdirId: string,
   ): Promise<EngineResult> {
     const { engine, host } = this;
-    const workdir = `/${workdirId}`;
     if (engine.getIsRunning()) {
       return {
-        stopReason: "failed",
+        stopReason: FAILED,
         errorMessage: "The engine did not start this run.",
       };
     }
@@ -429,66 +461,9 @@ export class RunController {
     // path (#395).
     const simulationId = plan.exampleId ?? plan.dirName;
 
-    let scriptPath: string;
-    let script: string | undefined;
-    if (plan.continuation) {
-      // Throws on an invalid step count (the projects layer validates first).
-      const wrapper = continuationScript(plan.continuation.steps);
-      host.setLastError(undefined);
-      scriptPath = `${workdir}/${CONTINUE_WRAPPER}`;
-      engine.writeFile(scriptPath, wrapper);
-    } else {
-      const inputs: RunInputFile[] = [];
-      for (const fileName of plan.meta.inputFiles ?? []) {
-        inputs.push({
-          fileName,
-          content: await plan.storage.read(
-            plan.dirName,
-            `${RUNS_DIR}/${plan.meta.id}/${fileName}`,
-          ),
-        });
-      }
-      host.setLastError(undefined);
-      const prepared = prepareEngineInputs(
-        inputs,
-        plan.meta.inputScript,
-        plan.useKokkos,
-        engine.multithreaded !== false,
-      );
-      if (!prepared) {
-        // Guard before Simulation.Start/time_event fire: an aborted run must
-        // not leave an unmatched Start or a stale Stop timer that would be
-        // charged to the next run.
-        const message = `Input script ${plan.meta.inputScript} was not found among the simulation files.`;
-        host.setLastError(message);
-        return { stopReason: "failed", errorMessage: message };
-      }
-      host.beginFreshRun(workdirId);
-      // mkdir -p in the engine FS: an existing directory is fine.
-      engine.mkdir(workdir);
-      // Dynamic bonds are per simulation; the script's `#/bond` directives
-      // register them again below.
-      engine.clearBondDistances();
-      engine.setBuildNeighborlist(false);
-      engine.chdir(workdir);
-      for (const file of prepared.files) {
-        engine.writeFile(`${workdir}/${file.fileName}`, file.content);
-      }
-      track("Simulation.New", { simulationId });
-      // `start` resets LAMMPS for the new simulation (runFile itself starts
-      // the run unpaused: the proxy owns run control).
-      engine.start();
-      script = prepared.script;
-      scriptPath = `${workdir}/${prepareVarsScript(
-        {
-          workdirId,
-          inputScript: plan.meta.inputScript,
-          vars: plan.meta.vars,
-        },
-        prepared.runScript,
-        engine,
-      )}`;
-    }
+    const loaded = await this.loadScript(plan, workdirId);
+    if ("stopReason" in loaded) return loaded;
+    const { script, scriptPath } = loaded;
 
     host.setRunning(true);
     track("Simulation.Start", { simulationId });
@@ -535,14 +510,14 @@ export class RunController {
       errorMessage = engine.getErrorMessage();
     }
 
-    const durationSeconds = (performance.now() - startTime) / 1000;
+    const durationSeconds = (performance.now() - startTime) / MS_PER_SECOND;
     const metrics = collectRunMetrics(
       engine,
       durationSeconds,
       host.computeNames(),
     );
     const stopReason = stopReasonOf(errorMessage);
-    if (stopReason === "failed") {
+    if (stopReason === FAILED) {
       host.setLastError(errorMessage);
     } else {
       host.publishFinalFrame();

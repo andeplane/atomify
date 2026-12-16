@@ -187,8 +187,10 @@ describe("RunController", () => {
 
     const outcome = await new RunController(engine, host).execute(plan);
 
-    const workdir = `/${runWorkdirId("proj", "run-001")}`;
-    expect(outcome.workdirId).toBe(runWorkdirId("proj", "run-001"));
+    const workdir = `/${runWorkdirId({ dirName: "proj", runId: "run-001" })}`;
+    expect(outcome.workdirId).toBe(
+      runWorkdirId({ dirName: "proj", runId: "run-001" }),
+    );
     // Engine setup happens before the run starts, in this order.
     expect(engine.calls.slice(0, 5)).toEqual([
       `mkdir ${workdir}`,
@@ -205,7 +207,7 @@ describe("RunController", () => {
       /^variable T equal 2\nsuffix off/,
     );
     expect(host.beginFreshRun).toHaveBeenCalledWith(
-      runWorkdirId("proj", "run-001"),
+      runWorkdirId({ dirName: "proj", runId: "run-001" }),
     );
     expect(host.applyAtomifyCommands).toHaveBeenCalledWith(SCRIPT);
     expect(host.setRunning.mock.calls).toEqual([[true], [false]]);

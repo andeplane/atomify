@@ -82,7 +82,7 @@ async function finishRun(
   if (storageFull) {
     // Queued sweep runs would hit the same wall; stop them here.
     actions.setRunQueue([]);
-    actions.setNotice(storageFullNotice(runId, projectName));
+    actions.setNotice(storageFullNotice({ runId, projectName }));
   } else if (state.screen.name !== "project" || state.screen.runId !== runId) {
     actions.setNotice(
       `Run #${runId.replace(/^run-0*/, "")} ${runMeta.status}.`,
