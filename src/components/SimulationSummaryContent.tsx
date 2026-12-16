@@ -24,33 +24,59 @@ interface SimulationSummaryContentProps {
   onShowLess?: () => void;
 }
 
-const SimulationSummaryContent = ({
-  expanded = false,
-  onShowLess,
-}: SimulationSummaryContentProps = {}) => {
-  const handleShowLess = () => {
-    if (onShowLess) {
-      track("SimulationSummary.ShowLess");
-      onShowLess();
-    }
-  };
+const SCALAR_PRECISION = 5;
 
-  const [visibleSettings, setVisibleSettings] = useState<string | undefined>();
-  const [visibleCompute, setVisibleCompute] = useState<Compute | undefined>();
-  const [visibleFix, setVisibleFix] = useState<Fix | undefined>();
-  const [visibleVariable, setVisibleVariable] = useState<
-    Variable | undefined
-  >();
+function resultColumns<T extends Compute | Fix | Variable>(
+  type: "Compute" | "Fix" | "Variable",
+  show: (record: T) => void,
+  preview?: (name?: string) => void,
+): ColumnsType<T> {
+  return [
+    {
+      title: "Name",
+      dataIndex: "name",
+      key: "name",
+      render: (value, record) => {
+        if (preview && record.isPerAtom) {
+          return (
+            <Button
+              style={{ padding: 0 }}
+              type="link"
+              onMouseEnter={() => preview(value)}
+              onMouseLeave={() => preview()}
+            >
+              {value}
+            </Button>
+          );
+        }
+        const scalar = record.hasScalarData
+          ? record.scalarValue.toPrecision(SCALAR_PRECISION)
+          : "";
+        if (!record.hasData1D) return <>{value + " " + scalar}</>;
+        return (
+          <>
+            <Button
+              style={{ padding: 0 }}
+              type="link"
+              onClick={() => {
+                track("Modifier.Show", { type, name: value });
+                show(record);
+              }}
+            >
+              {value}
+            </Button>{" "}
+            {" " + scalar}
+          </>
+        );
+      },
+    },
+  ];
+}
 
+function useSummaryTable() {
   const simulationSettings = useStoreState(
     (state) => state.settings.simulation,
   );
-  const engine = useEngine();
-  const modifiers = engine.modifiers;
-  const colorModifier = engine.colorModifier;
-  const selectedModifiers = modifiers
-    .filter((m) => m.active)
-    .map((m) => m.name);
   const loadedWorkdir = useStoreState(
     (state) => state.simulation.loadedWorkdir,
   );
@@ -76,19 +102,6 @@ const SimulationSummaryContent = ({
     (actions) => actions.settings.setRender,
   );
 
-  const computes = useStoreState((state) => state.simulationStatus.computes);
-  const fixes = useStoreState((state) => state.simulationStatus.fixes);
-  const variables = useStoreState((state) => state.simulationStatus.variables);
-  const setModifierSyncDataPointsAction = useStoreActions(
-    (actions) => actions.simulationStatus.setModifierSyncDataPoints,
-  );
-  const handleToggleSyncDataPoints = useCallback(
-    (name: string, type: "compute" | "fix" | "variable", value: boolean) => {
-      setModifierSyncDataPointsAction({ name, type, value });
-    },
-    [setModifierSyncDataPointsAction],
-  );
-
   const setSyncFrequency = (value: number | null) => {
     if (value && value > 0) {
       track("SimulationSpeed.Change", { speed: value });
@@ -104,169 +117,6 @@ const SimulationSummaryContent = ({
         uiUpdateFrequency: value,
       });
     }
-  };
-
-  const computeColumns: ColumnsType<Compute> = [
-    {
-      title: "Name",
-      dataIndex: "name",
-      key: "name",
-      render: (value, record) => {
-        if (record.isPerAtom) {
-          return (
-            <Button
-              style={{ padding: 0 }}
-              type="link"
-              onMouseEnter={() => {
-                if (colorModifier) {
-                  colorModifier.computeName = value;
-                }
-              }}
-              onMouseLeave={() => {
-                if (colorModifier) {
-                  colorModifier.computeName = undefined;
-                }
-              }}
-            >
-              {value}
-            </Button>
-          );
-        } else if (record.hasData1D) {
-          return (
-            <>
-              <Button
-                style={{ padding: 0 }}
-                type="link"
-                onClick={() => {
-                  track("Modifier.Show", { type: "Compute", name: value });
-                  setVisibleCompute(record);
-                }}
-              >
-                {value}
-              </Button>{" "}
-              {" " +
-                (record.hasScalarData
-                  ? record.scalarValue.toPrecision(5).toString()
-                  : "")}
-            </>
-          );
-        } else {
-          return (
-            <>
-              {value +
-                " " +
-                (record.hasScalarData
-                  ? record.scalarValue.toPrecision(5).toString()
-                  : "")}
-            </>
-          );
-        }
-      },
-    },
-  ];
-
-  const fixColumns: ColumnsType<Fix> = [
-    {
-      title: "Name",
-      dataIndex: "name",
-      key: "name",
-      render: (value, record) => {
-        if (record.hasData1D) {
-          return (
-            <>
-              <Button
-                style={{ padding: 0 }}
-                type="link"
-                onClick={() => {
-                  track("Modifier.Show", { type: "Fix", name: value });
-                  setVisibleFix(record);
-                }}
-              >
-                {value}
-              </Button>{" "}
-              {" " +
-                (record.hasScalarData
-                  ? record.scalarValue.toPrecision(5).toString()
-                  : "")}
-            </>
-          );
-        } else {
-          return (
-            <>
-              {value +
-                " " +
-                (record.hasScalarData
-                  ? record.scalarValue.toPrecision(5).toString()
-                  : "")}
-            </>
-          );
-        }
-      },
-    },
-  ];
-
-  const variableColumns: ColumnsType<Variable> = [
-    {
-      title: "Name",
-      dataIndex: "name",
-      key: "name",
-      render: (value, record) => {
-        if (record.hasData1D) {
-          return (
-            <>
-              <Button
-                style={{ padding: 0 }}
-                type="link"
-                onClick={() => {
-                  track("Modifier.Show", { type: "Variable", name: value });
-                  setVisibleVariable(record);
-                }}
-              >
-                {value}
-              </Button>{" "}
-              {" " +
-                (record.hasScalarData
-                  ? record.scalarValue.toPrecision(5).toString()
-                  : "")}
-            </>
-          );
-        } else {
-          return (
-            <>
-              {value +
-                " " +
-                (record.hasScalarData
-                  ? record.scalarValue.toPrecision(5).toString()
-                  : "")}
-            </>
-          );
-        }
-      },
-    },
-  ];
-
-  const modiferColumns: ColumnsType<Modifier> = [
-    {
-      title: "Name",
-      dataIndex: "name",
-      key: "name",
-      render: (text) => (
-        <Row justify="space-between">
-          <Col span={8}>{text}</Col>{" "}
-          <Col span={2}>
-            <SettingOutlined onClick={() => setVisibleSettings(text)} />
-          </Col>
-        </Row>
-      ),
-    },
-  ];
-
-  const rowSelection: TableRowSelection<Modifier> = {
-    onChange: (selectedRowKeys, selectedRows) => {
-      modifiers.forEach((modifier) => {
-        modifier.active = selectedRows.indexOf(modifier) >= 0;
-      });
-    },
   };
 
   const simulationSummaryColumns: ColumnsType<SimulationSummaryType> = [
@@ -391,8 +241,85 @@ const SimulationSummaryContent = ({
     memoryUsage,
     simulationSettings.speed,
     simulationSettings.uiUpdateFrequency,
-    renderSettings.showSimulationBox,
   ]);
+
+  return { loadedWorkdir, simulationSummaryColumns, simulationStatusData };
+}
+function SimulationSummaryContent({
+  expanded = false,
+  onShowLess,
+}: SimulationSummaryContentProps = {}) {
+  const handleShowLess = () => {
+    if (onShowLess) {
+      track("SimulationSummary.ShowLess");
+      onShowLess();
+    }
+  };
+
+  const [visibleSettings, setVisibleSettings] = useState<string | undefined>();
+  const [visibleCompute, setVisibleCompute] = useState<Compute | undefined>();
+  const [visibleFix, setVisibleFix] = useState<Fix | undefined>();
+  const [visibleVariable, setVisibleVariable] = useState<
+    Variable | undefined
+  >();
+
+  const engine = useEngine();
+  const modifiers = engine.modifiers;
+  const colorModifier = engine.colorModifier;
+  const selectedModifiers = modifiers
+    .filter((m) => m.active)
+    .map((m) => m.name);
+  const computes = useStoreState((state) => state.simulationStatus.computes);
+  const fixes = useStoreState((state) => state.simulationStatus.fixes);
+  const variables = useStoreState((state) => state.simulationStatus.variables);
+  const setModifierSyncDataPointsAction = useStoreActions(
+    (actions) => actions.simulationStatus.setModifierSyncDataPoints,
+  );
+  const handleToggleSyncDataPoints = useCallback(
+    (name: string, type: "compute" | "fix" | "variable", value: boolean) => {
+      setModifierSyncDataPointsAction({ name, type, value });
+    },
+    [setModifierSyncDataPointsAction],
+  );
+
+  const { loadedWorkdir, simulationSummaryColumns, simulationStatusData } =
+    useSummaryTable();
+  const computeColumns = resultColumns<Compute>(
+    "Compute",
+    setVisibleCompute,
+    (name) => {
+      if (colorModifier) colorModifier.computeName = name;
+    },
+  );
+  const fixColumns = resultColumns<Fix>("Fix", setVisibleFix);
+  const variableColumns = resultColumns<Variable>(
+    "Variable",
+    setVisibleVariable,
+  );
+
+  const modiferColumns: ColumnsType<Modifier> = [
+    {
+      title: "Name",
+      dataIndex: "name",
+      key: "name",
+      render: (text) => (
+        <Row justify="space-between">
+          <Col span={8}>{text}</Col>{" "}
+          <Col span={2}>
+            <SettingOutlined onClick={() => setVisibleSettings(text)} />
+          </Col>
+        </Row>
+      ),
+    },
+  ];
+
+  const rowSelection: TableRowSelection<Modifier> = {
+    onChange: (selectedRowKeys, selectedRows) => {
+      modifiers.forEach((modifier) => {
+        modifier.active = selectedRows.indexOf(modifier) >= 0;
+      });
+    },
+  };
 
   const tables = (
     <>
@@ -504,6 +431,6 @@ const SimulationSummaryContent = ({
       )}
     </>
   );
-};
+}
 
 export default React.memo(SimulationSummaryContent);

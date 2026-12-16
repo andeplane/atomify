@@ -13,28 +13,15 @@ import { useCallback, useState } from "react";
 import { track } from "../utils/metrics";
 const { Option, OptGroup } = Select;
 
-const ColorModifierSettings = ({
-  open,
-  onClose,
-}: {
-  open: boolean;
-  onClose: () => void;
-}) => {
-  const computes = useStoreState((state) => state.simulationStatus.computes);
-  const setParticleStylesUpdated = useStoreActions(
-    (actions) => actions.render.setParticleStylesUpdated,
-  );
-  const colorModifier = useEngine().colorModifier;
-  const [selectedValue, setSelectedValue] = useState(
-    colorModifier?.computeName ?? "type",
-  );
-  const refreshRendering = useStoreActions(
-    (a) => a.processing.runPostTimestepRendering,
-  );
-  const perAtomComputes = Object.values(computes).filter(
-    (compute) => compute.isPerAtom,
-  );
+function rangeBound(
+  custom: number | null,
+  { observed, fallback }: { observed: number; fallback: number },
+) {
+  return custom ?? (isFinite(observed) ? observed : fallback);
+}
 
+function useColorRange() {
+  const colorModifier = useEngine().colorModifier;
   const [useCustomRange, setUseCustomRange] = useState(
     colorModifier?.customMinValue !== undefined ||
       colorModifier?.customMaxValue !== undefined,
@@ -46,27 +33,6 @@ const ColorModifierSettings = ({
     colorModifier?.customMaxValue ?? null,
   );
 
-  const onChange = useCallback(
-    (value: string) => {
-      if (!colorModifier) return;
-      setSelectedValue(value);
-      if (value !== "type") {
-        track("Settings.Render.ColorBy", {
-          value: "Compute",
-          name: "ParticleType",
-        });
-        colorModifier.computeName = value;
-      } else {
-        track("Settings.Render.ColorBy", { value: "ParticleType" });
-        colorModifier.computeName = undefined;
-      }
-      setParticleStylesUpdated(true);
-      if (value === "type" || value.startsWith(GROUP_LABEL_PREFIX))
-        void refreshRendering();
-    },
-    [colorModifier, setParticleStylesUpdated, refreshRendering],
-  );
-
   const handleCustomRangeToggle = useCallback(
     (checked: boolean) => {
       if (!colorModifier) return;
@@ -75,15 +41,14 @@ const ColorModifierSettings = ({
         colorModifier.customMinValue = undefined;
         colorModifier.customMaxValue = undefined;
       } else {
-        // Initialize with global values only if they are finite
-        const minValue = isFinite(colorModifier.globalMinValue)
-          ? colorModifier.globalMinValue
-          : 0;
-        const maxValue = isFinite(colorModifier.globalMaxValue)
-          ? colorModifier.globalMaxValue
-          : 1;
-        colorModifier.customMinValue = customMin ?? minValue;
-        colorModifier.customMaxValue = customMax ?? maxValue;
+        colorModifier.customMinValue = rangeBound(customMin, {
+          observed: colorModifier.globalMinValue,
+          fallback: 0,
+        });
+        colorModifier.customMaxValue = rangeBound(customMax, {
+          observed: colorModifier.globalMaxValue,
+          fallback: 1,
+        });
         setCustomMin(colorModifier.customMinValue);
         setCustomMax(colorModifier.customMaxValue);
       }
@@ -122,6 +87,69 @@ const ColorModifierSettings = ({
     colorModifier.customMaxValue = undefined;
     setUseCustomRange(false);
   }, [colorModifier]);
+
+  return {
+    useCustomRange,
+    customMin,
+    customMax,
+    handleCustomRangeToggle,
+    handleMinChange,
+    handleMaxChange,
+    handleResetRange,
+  };
+}
+
+const ColorModifierSettings = ({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) => {
+  const computes = useStoreState((state) => state.simulationStatus.computes);
+  const setParticleStylesUpdated = useStoreActions(
+    (actions) => actions.render.setParticleStylesUpdated,
+  );
+  const colorModifier = useEngine().colorModifier;
+  const [selectedValue, setSelectedValue] = useState(
+    colorModifier?.computeName ?? "type",
+  );
+  const refreshRendering = useStoreActions(
+    (a) => a.processing.runPostTimestepRendering,
+  );
+  const perAtomComputes = Object.values(computes).filter(
+    (compute) => compute.isPerAtom,
+  );
+
+  const {
+    useCustomRange,
+    customMin,
+    customMax,
+    handleCustomRangeToggle,
+    handleMinChange,
+    handleMaxChange,
+    handleResetRange,
+  } = useColorRange();
+  const onChange = useCallback(
+    (value: string) => {
+      if (!colorModifier) return;
+      setSelectedValue(value);
+      if (value !== "type") {
+        track("Settings.Render.ColorBy", {
+          value: "Compute",
+          name: "ParticleType",
+        });
+        colorModifier.computeName = value;
+      } else {
+        track("Settings.Render.ColorBy", { value: "ParticleType" });
+        colorModifier.computeName = undefined;
+      }
+      setParticleStylesUpdated(true);
+      if (value === "type" || value.startsWith(GROUP_LABEL_PREFIX))
+        void refreshRendering();
+    },
+    [colorModifier, setParticleStylesUpdated, refreshRendering],
+  );
 
   const handleColormapChange = useCallback(
     (value: string) => {
