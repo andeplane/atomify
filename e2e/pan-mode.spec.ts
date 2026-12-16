@@ -27,7 +27,7 @@ async function leftDrag(page: Page) {
   await page.mouse.up();
 }
 
-test("P switches left-drag between rotate and pan", async ({ page }) => {
+async function openPausedRun(page: Page) {
   await gotoApp(page);
   await createBlankProject(page, "Pan mode", "pan-mode");
   await page.getByTestId("upload-input").setInputFiles({
@@ -50,18 +50,9 @@ test("P switches left-drag between rotate and pan", async ({ page }) => {
     )
     .toBeGreaterThan(1);
   await page.keyboard.press("Space");
+}
 
-  // Default: left-drag rotates around a fixed target.
-  const initial = await cameraTarget(page);
-  await leftDrag(page);
-  await page.waitForTimeout(500);
-  expect(await cameraTarget(page)).toEqual(initial);
-  await expect(page.getByTestId("pan-mode-indicator")).toHaveCount(0);
-
-  // Pan mode: left-drag moves the target.
-  await page.keyboard.press("p");
-  await expect(page.getByTestId("pan-mode-indicator")).toBeVisible();
-
+async function checkSelectionWhilePanning(page: Page) {
   // Shift+click still selects atoms in pan mode.
   const canvas = page.getByTestId("run-detail").locator("canvas").first();
   const bounds = (await canvas.boundingBox())!;
@@ -84,10 +75,9 @@ test("P switches left-drag between rotate and pan", async ({ page }) => {
   await expect(selected).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(selected).toHaveCount(0);
+}
 
-  await leftDrag(page);
-  await expect.poll(() => cameraTarget(page)).not.toEqual(initial);
-
+async function returnToRotation(page: Page) {
   // Back to rotate.
   await page.keyboard.press("p");
   await expect(page.getByTestId("pan-mode-indicator")).toHaveCount(0);
@@ -96,6 +86,25 @@ test("P switches left-drag between rotate and pan", async ({ page }) => {
   await leftDrag(page);
   await page.waitForTimeout(500);
   expect(await cameraTarget(page)).toEqual(panned);
+}
 
+test("P switches left-drag between rotate and pan", async ({ page }) => {
+  await openPausedRun(page);
+  // Default: left-drag rotates around a fixed target.
+  const initial = await cameraTarget(page);
+  await leftDrag(page);
+  await page.waitForTimeout(500);
+  expect(await cameraTarget(page)).toEqual(initial);
+  await expect(page.getByTestId("pan-mode-indicator")).toHaveCount(0);
+
+  // Pan mode: left-drag moves the target.
+  await page.keyboard.press("p");
+  await expect(page.getByTestId("pan-mode-indicator")).toBeVisible();
+
+  await checkSelectionWhilePanning(page);
+  await leftDrag(page);
+  await expect.poll(() => cameraTarget(page)).not.toEqual(initial);
+
+  await returnToRotation(page);
   await page.getByRole("button", { name: "Stop", exact: true }).click();
 });

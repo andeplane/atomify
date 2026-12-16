@@ -10,7 +10,7 @@
  * Set SHOTS=name1,name2 to only save those shots (the walk still runs).
  */
 
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page, type Locator } from "@playwright/test";
 import { gotoApp, waitForEngine } from "../../e2e/helpers";
 import {
   focusViewport,
@@ -66,6 +66,169 @@ async function waitCompleted(page: Page, timeout = LONG): Promise<void> {
   await expect(page.getByTestId("status-pill-completed").first()).toBeVisible({
     timeout,
   });
+}
+
+async function configureSweep(page: Page) {
+  await page.getByTestId("tab-files").click();
+  await page.getByTestId("file-row-in.sweep").hover();
+  await page.getByTestId("set-input-in.sweep").click();
+  await page.getByTestId("run-menu-toggle").click();
+  await page.getByTestId("run-menu-sweep").click();
+  const modal = page.getByTestId("new-run-modal");
+  await expect(modal).toBeVisible();
+  await expect(page.getByTestId("var-row-T")).toBeVisible();
+  await page.waitForTimeout(500);
+  await shot(page, "new-run-modal", modal, { pad: 0 });
+
+  await page.getByTestId("sweep-toggle-T").click();
+  await page.getByTestId("var-from-T").fill("1");
+  await page.getByTestId("var-to-T").fill("2");
+  await page.getByTestId("var-steps-T").fill("3");
+  await expect(page.getByTestId("run-summary")).toContainText("3 runs");
+  await page.waitForTimeout(400);
+  await shot(page, "new-run-sweep", modal, { pad: 0 });
+}
+
+async function captureSweepToast(page: Page) {
+  // When run #002 finishes, Atomify opens run #003 and a toast reports
+  // #002 (it's not the run on screen).
+  await hideToasts(page, false);
+  const toast = page
+    .locator(".ant-notification-notice")
+    .filter({ hasText: "Run #002" });
+  await expect(toast).toBeVisible({ timeout: LONG });
+  try {
+    // Hovering pauses the toast's auto-close timer. (A synthetic event:
+    // the next run's screen can briefly sit on top.)
+    await toast.dispatchEvent("mouseover");
+    // Wait for the slide-in to finish.
+    await expect
+      .poll(
+        async () => {
+          const box = await toast.boundingBox();
+          return !!box && box.x > 0 && box.x + box.width <= 1440;
+        },
+        { timeout: 5000 },
+      )
+      .toBe(true);
+    await page.waitForTimeout(500);
+    await shot(page, "run-finished-toast", toast, { pad: 8 });
+  } catch (error) {
+    console.log("  ⚠️  toast shot failed:", (error as Error).message);
+  }
+  await hideToasts(page);
+}
+
+async function captureAtomSelection(page: Page) {
+  const canvas = page.getByTestId("run-viewport").locator("canvas").first();
+  const box = (await canvas.boundingBox())!;
+  const selected = (n: number) =>
+    page.getByText(new RegExp(`Selected Atoms \\(${n}\\)`));
+  const scan = async (n: number, shift: boolean) => {
+    for (let i = 0; i < 81; i++) {
+      const x = box.x + box.width * (0.35 + 0.3 * ((i % 9) / 8));
+      const y = box.y + box.height * (0.35 + 0.3 * (Math.floor(i / 9) / 8));
+      // mouse.click has no modifiers option; hold Shift on the keyboard.
+      if (shift) await page.keyboard.down("Shift");
+      await page.mouse.click(x, y);
+      if (shift) await page.keyboard.up("Shift");
+      await page.waitForTimeout(150);
+      if (await selected(n).isVisible()) return true;
+    }
+    return false;
+  };
+  if ((await scan(1, false)) && (await scan(2, true))) {
+    await page.waitForTimeout(800);
+    await shot(page, "selection", page.getByTestId("run-viewport"), {
+      pad: 0,
+    });
+  } else {
+    console.log("  ⚠️  could not select two atoms; skipping selection shot");
+  }
+  await focusViewport(page);
+  await page.keyboard.press("Escape");
+}
+
+async function captureGroupColors(page: Page, settings: Locator) {
+  await page.getByTestId("color-atoms").click();
+  await expect(settings).toBeVisible();
+  await settings.locator(".ant-select").first().click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByText("ball", { exact: true })
+    .click();
+  await page.getByRole("button", { name: "Close", exact: true }).last().click();
+  await settle(page, 2500);
+  await shot(page, "color-by-group", page.getByTestId("run-viewport"), {
+    pad: 0,
+  });
+}
+
+async function captureEnergyColors(page: Page, settings: Locator) {
+  await page.getByTestId("color-atoms").click();
+  await expect(settings).toBeVisible();
+  await settings.locator(".ant-select").first().click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByText("ke", { exact: true })
+    .click();
+  await settings.locator(".ant-select").nth(1).click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByText("Viridis", { exact: true })
+    .click();
+  await settings.getByText("Use custom range").click();
+  const numbers = settings.getByRole("spinbutton");
+  await numbers.nth(0).fill("0");
+  await numbers.nth(0).press("Tab");
+  await numbers.nth(1).fill("3");
+  await numbers.nth(1).press("Tab");
+  await page.waitForTimeout(800);
+  await shot(page, "color-settings", settings, { pad: 0 });
+  await page.getByRole("button", { name: "Close", exact: true }).last().click();
+  await settle(page, 2500);
+  await shot(page, "colored-by-ke", page.getByTestId("run-viewport"), {
+    pad: 0,
+  });
+}
+
+async function captureSettings(page: Page) {
+  await page.getByTestId("sidebar-settings").click();
+  const dialog = page.getByTestId("settings-modal");
+  await page.getByTestId("settings-tab-general").click();
+  await page.waitForTimeout(400);
+  await shot(page, "settings-general", dialog, { pad: 0 });
+  await page.getByTestId("settings-tab-storage").click();
+  await expect(page.getByTestId("storage-used")).not.toHaveText("…");
+  await page.waitForTimeout(1500);
+  await shot(page, "settings-storage", dialog, { pad: 0 });
+  await page.keyboard.press("Escape");
+
+  await page.getByTestId("sidebar-about").click();
+  const about = page.getByTestId("about-modal");
+  await page.waitForTimeout(400);
+  await shot(page, "about", about, { pad: 0 });
+  await page.keyboard.press("Escape");
+}
+
+async function captureReturningHome(page: Page) {
+  await page.getByTestId("nav-home").click();
+  await expect(page.getByTestId("continue-card")).toBeVisible();
+  await page.waitForTimeout(2000);
+  await shot(page, "home-returning");
+  await shot(page, "sidebar", page.getByTestId("sidebar"), { pad: 0 });
+
+  await page.getByTestId("theme-light").click();
+  await page.waitForTimeout(1500);
+  await shot(page, "home-light");
+  await page.getByTestId("theme-dark").click();
+
+  await page.getByTestId("sidebar-collapse").click();
+  await page.waitForTimeout(800);
+  await shot(page, "sidebar-collapsed", page.getByTestId("sidebar"), {
+    pad: 0,
+  });
+  await page.getByTestId("sidebar-collapse").click();
 }
 
 test("capture Help screenshots", async ({ browser }) => {
@@ -289,25 +452,7 @@ test("capture Help screenshots", async ({ browser }) => {
   });
 
   await test.step("sweep", async () => {
-    await page.getByTestId("tab-files").click();
-    await page.getByTestId("file-row-in.sweep").hover();
-    await page.getByTestId("set-input-in.sweep").click();
-    await page.getByTestId("run-menu-toggle").click();
-    await page.getByTestId("run-menu-sweep").click();
-    const modal = page.getByTestId("new-run-modal");
-    await expect(modal).toBeVisible();
-    await expect(page.getByTestId("var-row-T")).toBeVisible();
-    await page.waitForTimeout(500);
-    await shot(page, "new-run-modal", modal, { pad: 0 });
-
-    await page.getByTestId("sweep-toggle-T").click();
-    await page.getByTestId("var-from-T").fill("1");
-    await page.getByTestId("var-to-T").fill("2");
-    await page.getByTestId("var-steps-T").fill("3");
-    await expect(page.getByTestId("run-summary")).toContainText("3 runs");
-    await page.waitForTimeout(400);
-    await shot(page, "new-run-sweep", modal, { pad: 0 });
-
+    await configureSweep(page);
     await page.getByTestId("start-runs").click();
     await expect(page.getByTestId("run-detail")).toBeVisible();
     // Faster sweep runs; the setting carries over to the next runs.
@@ -322,34 +467,7 @@ test("capture Help screenshots", async ({ browser }) => {
     await page.waitForTimeout(1500);
     await shot(page, "runs-tab-sweep-live");
 
-    // When run #002 finishes, Atomify opens run #003 and a toast reports
-    // #002 (it's not the run on screen).
-    await hideToasts(page, false);
-    const toast = page
-      .locator(".ant-notification-notice")
-      .filter({ hasText: "Run #002" });
-    await expect(toast).toBeVisible({ timeout: LONG });
-    try {
-      // Hovering pauses the toast's auto-close timer. (A synthetic event:
-      // the next run's screen can briefly sit on top.)
-      await toast.dispatchEvent("mouseover");
-      // Wait for the slide-in to finish.
-      await expect
-        .poll(
-          async () => {
-            const box = await toast.boundingBox();
-            return !!box && box.x > 0 && box.x + box.width <= 1440;
-          },
-          { timeout: 5000 },
-        )
-        .toBe(true);
-      await page.waitForTimeout(500);
-      await shot(page, "run-finished-toast", toast, { pad: 8 });
-    } catch (error) {
-      console.log("  ⚠️  toast shot failed:", (error as Error).message);
-    }
-    await hideToasts(page);
-
+    await captureSweepToast(page);
     // The store opens each sweep run as it starts; wait for the last one.
     await expect(
       page.getByTestId("run-detail").getByText("runs/run-004"),
@@ -385,84 +503,15 @@ test("capture Help screenshots", async ({ browser }) => {
   });
 
   await test.step("select atoms", async () => {
-    const canvas = page.getByTestId("run-viewport").locator("canvas").first();
-    const box = (await canvas.boundingBox())!;
-    const selected = (n: number) =>
-      page.getByText(new RegExp(`Selected Atoms \\(${n}\\)`));
-    const scan = async (n: number, shift: boolean) => {
-      for (let i = 0; i < 81; i++) {
-        const x = box.x + box.width * (0.35 + 0.3 * ((i % 9) / 8));
-        const y = box.y + box.height * (0.35 + 0.3 * (Math.floor(i / 9) / 8));
-        // mouse.click has no modifiers option; hold Shift on the keyboard.
-        if (shift) await page.keyboard.down("Shift");
-        await page.mouse.click(x, y);
-        if (shift) await page.keyboard.up("Shift");
-        await page.waitForTimeout(150);
-        if (await selected(n).isVisible()) return true;
-      }
-      return false;
-    };
-    if ((await scan(1, false)) && (await scan(2, true))) {
-      await page.waitForTimeout(800);
-      await shot(page, "selection", page.getByTestId("run-viewport"), {
-        pad: 0,
-      });
-    } else {
-      console.log("  ⚠️  could not select two atoms; skipping selection shot");
-    }
-    await focusViewport(page);
-    await page.keyboard.press("Escape");
+    await captureAtomSelection(page);
   });
 
   await test.step("color atoms", async () => {
-    await page.getByTestId("color-atoms").click();
     const settings = page.getByRole("dialog", {
       name: "Particle color settings",
     });
-    await expect(settings).toBeVisible();
-    await settings.locator(".ant-select").first().click();
-    await page
-      .locator(".ant-select-dropdown:visible")
-      .getByText("ball", { exact: true })
-      .click();
-    await page
-      .getByRole("button", { name: "Close", exact: true })
-      .last()
-      .click();
-    await settle(page, 2500);
-    await shot(page, "color-by-group", page.getByTestId("run-viewport"), {
-      pad: 0,
-    });
-
-    await page.getByTestId("color-atoms").click();
-    await expect(settings).toBeVisible();
-    await settings.locator(".ant-select").first().click();
-    await page
-      .locator(".ant-select-dropdown:visible")
-      .getByText("ke", { exact: true })
-      .click();
-    await settings.locator(".ant-select").nth(1).click();
-    await page
-      .locator(".ant-select-dropdown:visible")
-      .getByText("Viridis", { exact: true })
-      .click();
-    await settings.getByText("Use custom range").click();
-    const numbers = settings.getByRole("spinbutton");
-    await numbers.nth(0).fill("0");
-    await numbers.nth(0).press("Tab");
-    await numbers.nth(1).fill("3");
-    await numbers.nth(1).press("Tab");
-    await page.waitForTimeout(800);
-    await shot(page, "color-settings", settings, { pad: 0 });
-    await page
-      .getByRole("button", { name: "Close", exact: true })
-      .last()
-      .click();
-    await settle(page, 2500);
-    await shot(page, "colored-by-ke", page.getByTestId("run-viewport"), {
-      pad: 0,
-    });
-
+    await captureGroupColors(page, settings);
+    await captureEnergyColors(page, settings);
     // Back to type colors for the next shots.
     await page.getByTestId("color-atoms").click();
     await settings.locator(".ant-select").first().click();
@@ -624,39 +673,7 @@ test("capture Help screenshots", async ({ browser }) => {
   });
 
   await test.step("settings, about, home, theme, sidebar", async () => {
-    await page.getByTestId("sidebar-settings").click();
-    const dialog = page.getByTestId("settings-modal");
-    await page.getByTestId("settings-tab-general").click();
-    await page.waitForTimeout(400);
-    await shot(page, "settings-general", dialog, { pad: 0 });
-    await page.getByTestId("settings-tab-storage").click();
-    await expect(page.getByTestId("storage-used")).not.toHaveText("…");
-    await page.waitForTimeout(1500);
-    await shot(page, "settings-storage", dialog, { pad: 0 });
-    await page.keyboard.press("Escape");
-
-    await page.getByTestId("sidebar-about").click();
-    const about = page.getByTestId("about-modal");
-    await page.waitForTimeout(400);
-    await shot(page, "about", about, { pad: 0 });
-    await page.keyboard.press("Escape");
-
-    await page.getByTestId("nav-home").click();
-    await expect(page.getByTestId("continue-card")).toBeVisible();
-    await page.waitForTimeout(2000);
-    await shot(page, "home-returning");
-    await shot(page, "sidebar", page.getByTestId("sidebar"), { pad: 0 });
-
-    await page.getByTestId("theme-light").click();
-    await page.waitForTimeout(1500);
-    await shot(page, "home-light");
-    await page.getByTestId("theme-dark").click();
-
-    await page.getByTestId("sidebar-collapse").click();
-    await page.waitForTimeout(800);
-    await shot(page, "sidebar-collapsed", page.getByTestId("sidebar"), {
-      pad: 0,
-    });
-    await page.getByTestId("sidebar-collapse").click();
+    await captureSettings(page);
+    await captureReturningHome(page);
   });
 });
