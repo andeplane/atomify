@@ -1,9 +1,11 @@
 import { action, Action, thunk, Thunk, Actions } from "easy-peasy";
 import { StoreModel } from "./model";
+import type { LammpsWeb } from "../types";
 import type { StoreInjections } from "./projects";
-import { AtomTypes, AtomType, hexToRgb } from "../utils/atomtypes";
+import { AtomTypes, hexToRgb } from "../utils/atomtypes";
 import * as THREE from "three";
 import {
+  atomifyCommands,
   parseCameraPosition,
   parseCameraTarget,
   parseAtomType,
@@ -18,6 +20,7 @@ import {
 // runs.
 // Reset with resetLammpsOutput (every run start), appended with every
 // addLammpsOutput.
+const DISPLAY_LINE_LIMIT = 2000;
 let fullLammpsOutput: string[] = [];
 
 /** The uncapped console captured since the last resetLammpsOutput. */
@@ -60,6 +63,52 @@ export interface SimulationModel {
   setLastWarning: Action<SimulationModel, string | undefined>;
 }
 
+function applyBond(command: string, lammps: LammpsWeb) {
+  const bond = parseBond(command);
+  if (bond) {
+    lammps.setBondDistance(bond);
+    lammps.setBuildNeighborlist(true);
+  }
+}
+
+function applyCamera(command: string, actions: Actions<SimulationModel>) {
+  const position = parseCameraPosition(command);
+  if (position) actions.setCameraPosition(position);
+  const target = parseCameraTarget(command);
+  if (target) actions.setCameraTarget(target);
+}
+
+function applyAtomStyle(
+  line: string,
+  actions: Actions<SimulationModel>,
+  render: Actions<StoreModel>["render"],
+) {
+  const named = parseAtomType(line);
+  if (named) {
+    const atomType = AtomTypes.find((atom) => atom.fullname === named.atomName);
+    if (atomType) {
+      render.addParticleStyle({ index: named.atomType, atomType });
+    } else {
+      actions.setLastWarning(
+        `Atom type '${named.atomName}' does not exist. Ignoring setting radius and color.`,
+      );
+    }
+    return;
+  }
+  const custom = parseAtomSizeAndColor(line);
+  if (!custom) return;
+  const name = custom.atomTypeIndex.toString();
+  render.addParticleStyle({
+    index: custom.atomTypeIndex,
+    atomType: {
+      color: new THREE.Color(...hexToRgb(custom.color)),
+      radius: custom.radius,
+      shortname: name,
+      fullname: name,
+    },
+  });
+}
+
 export const simulationModel: SimulationModel = {
   running: false,
   lammpsOutput: [],
@@ -69,7 +118,9 @@ export const simulationModel: SimulationModel = {
   }),
   addLammpsOutput: action((state, output: string) => {
     // Display cap only — the uncapped copy feeds run persistence.
-    state.lammpsOutput = [...state.lammpsOutput, output].slice(-2000);
+    state.lammpsOutput = [...state.lammpsOutput, output].slice(
+      -DISPLAY_LINE_LIMIT,
+    );
     fullLammpsOutput.push(output);
   }),
   setPaused: thunk((_actions, paused: boolean, { injections }) => {
@@ -89,69 +140,15 @@ export const simulationModel: SimulationModel = {
   }),
   extractAndApplyAtomifyCommands: thunk(
     (actions, inputScript: string, { getStoreActions, injections }) => {
-      const lines = inputScript.split("\n");
-
       const lammps = injections.engine.lammps;
-      if (!lammps) {
-        return;
+      if (!lammps) return;
+      const { render } = getStoreActions() as Actions<StoreModel>;
+
+      for (const command of atomifyCommands(inputScript)) {
+        applyAtomStyle(command, actions, render);
+        applyBond(command, lammps);
+        applyCamera(command, actions);
       }
-
-      lines.forEach((line) => {
-        line = line.trim();
-        if (line.startsWith("#/")) {
-          // This is an atomify command
-          line = line.substring(2);
-          const parsedAtomType = parseAtomType(line);
-          if (parsedAtomType) {
-            const atomType: AtomType | undefined = AtomTypes.filter(
-              (at) => at.fullname === parsedAtomType.atomName,
-            )[0];
-
-            if (atomType) {
-              (
-                getStoreActions() as Actions<StoreModel>
-              ).render.addParticleStyle({
-                index: parsedAtomType.atomType,
-                atomType: atomType,
-              });
-            } else {
-              actions.setLastWarning(
-                `Atom type '${parsedAtomType.atomName}' does not exist. Ignoring setting radius and color.`,
-              );
-            }
-          }
-          const atomSizeAndColor = parseAtomSizeAndColor(line);
-          if (atomSizeAndColor) {
-            const atomType: AtomType = {
-              color: new THREE.Color(...hexToRgb(atomSizeAndColor.color)),
-              radius: atomSizeAndColor.radius,
-              shortname: atomSizeAndColor.atomTypeIndex.toString(),
-              fullname: atomSizeAndColor.atomTypeIndex.toString(),
-            };
-            (getStoreActions() as Actions<StoreModel>).render.addParticleStyle({
-              index: atomSizeAndColor.atomTypeIndex,
-              atomType: atomType,
-            });
-          }
-          const bond = parseBond(line);
-          if (bond) {
-            lammps.setBondDistance(
-              bond.atomType1,
-              bond.atomType2,
-              bond.distance,
-            );
-            lammps.setBuildNeighborlist(true);
-          }
-          const cameraPosition = parseCameraPosition(line);
-          if (cameraPosition) {
-            actions.setCameraPosition(cameraPosition);
-          }
-          const cameraTarget = parseCameraTarget(line);
-          if (cameraTarget) {
-            actions.setCameraTarget(cameraTarget);
-          }
-        }
-      });
     },
   ),
   setLastError: action((state, error: string | undefined) => {

@@ -39,7 +39,10 @@ class FakeWorker {
     this.onmessage?.(ev);
   }
   crash(message: string) {
-    this.onerror?.({ message, preventDefault: vi.fn() } as unknown as ErrorEvent);
+    this.onerror?.({
+      message,
+      preventDefault: vi.fn(),
+    } as unknown as ErrorEvent);
   }
 }
 
@@ -57,6 +60,13 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("keeps both atom types distinct from their cutoff in the worker command", () => {
+  proxy.setBondDistance({ atomType1: 5, atomType2: 9, distance: 1.25 });
+  expect(worker.posted).toEqual([
+    { type: "setBondDistance", type1: 5, type2: 9, distance: 1.25 },
+  ]);
 });
 
 describe("LammpsWorkerProxy worker crash handling", () => {

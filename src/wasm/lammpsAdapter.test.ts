@@ -8,13 +8,12 @@ import type {
 } from "lammps.js";
 import { LammpsAdapter } from "./lammpsAdapter";
 
-const info = (
-  category: ModifierInfo["category"],
-  name: string,
-  style: string,
-): ModifierInfo => ({
+const compute = ({
   name,
-  category,
+  style,
+}: Pick<ModifierInfo, "name" | "style">): ModifierInfo => ({
+  name,
+  category: "compute",
   style,
   isPerAtom: false,
   hasScalar: true,
@@ -30,21 +29,24 @@ const snapshot = (base: ModifierInfo, scalar: number): ModifierSnapshot => ({
 });
 
 /** A float view at a byte offset into the fake heap. */
-const view = (ptr: number, length: number): BufferView => ({
+const view = ({
+  ptr,
+  length,
+}: Pick<BufferView, "ptr" | "length">): BufferView => ({
   ptr,
   length,
   components: 1,
   type: 0 as BufferView["type"],
 });
 
-describe("LammpsAdapter.snapshotModifiers", () => {
+describe("LammpsAdapter modifier snapshots", () => {
   it("skips a modifier LAMMPS cannot invoke yet and keeps the rest", () => {
     // Arrange: a script that defined `compute rdf` but never ran, so LAMMPS
     // never initialized it. Invoking it throws (embind surfaces LAMMPS
     // errors as a raw exception pointer) — the post-run snapshot must not
     // let that error fail the run.
-    const rdf = info("compute", "rdf", "rdf");
-    const temp = info("compute", "thermo_temp", "temp");
+    const rdf = compute({ name: "rdf", style: "rdf" });
+    const temp = compute({ name: "thermo_temp", style: "temp" });
     const syncModifier = vi.fn(
       (category: ModifierInfo["category"], name: string) => {
         if (name === "rdf") throw 2665104;
@@ -68,7 +70,7 @@ describe("LammpsAdapter.snapshotModifiers", () => {
     );
 
     // Act
-    const { modifiers } = adapter.snapshotModifiers(null, 0);
+    const { modifiers } = adapter.modifiers.snapshotModifiers(null, 0);
 
     // Assert: both are reported; the uninitialized one falls back to its
     // static info with no data, the other carries its synced value.
@@ -87,8 +89,11 @@ describe("LammpsAdapter.snapshotModifiers", () => {
     heapF32.set([0, 1.2, 0.9], 3);
     const heapF64 = new Float64Array(8);
     heapF64.set([7, 8, 9], 2);
-    const rdf = info("compute", "rdf", "rdf");
-    const ke = { ...info("compute", "ke", "ke/atom"), isPerAtom: true };
+    const rdf = compute({ name: "rdf", style: "rdf" });
+    const ke = {
+      ...compute({ name: "ke", style: "ke/atom" }),
+      isPerAtom: true,
+    };
     const native: Partial<NativeLammps> = {
       setAsyncStepCallback: vi.fn(),
       syncModifiers: vi.fn(),
@@ -98,14 +103,19 @@ describe("LammpsAdapter.snapshotModifiers", () => {
           ? {
               ...snapshot(rdf, 0),
               series: [
-                { name: "g", label: "g(r)", x: view(0, 3), y: view(12, 3) },
+                {
+                  name: "g",
+                  label: "g(r)",
+                  x: view({ ptr: 0, length: 3 }),
+                  y: view({ ptr: 12, length: 3 }),
+                },
               ],
             }
           : name === "ke"
             ? snapshot(ke, 0)
             : null,
       ),
-      getModifierPerAtom: vi.fn(() => view(16, 3)),
+      getModifierPerAtom: vi.fn(() => view({ ptr: 16, length: 3 })),
     };
     const adapter = new LammpsAdapter(
       { HEAPF32: heapF32, HEAPF64: heapF64 } as unknown as LammpsModule,
@@ -113,7 +123,7 @@ describe("LammpsAdapter.snapshotModifiers", () => {
     );
 
     // Act
-    const { modifiers, perAtom } = adapter.snapshotModifiers(
+    const { modifiers, perAtom } = adapter.modifiers.snapshotModifiers(
       { category: "compute", name: "ke" },
       3,
     );

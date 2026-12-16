@@ -100,6 +100,26 @@ describe("simulation store — pure actions", () => {
     });
   });
 
+  it("applies only Atomify bond commands and keeps the camera directives", () => {
+    const setBondDistance = vi.fn();
+    const setBuildNeighborlist = vi.fn();
+    engine.setLammps({
+      setBondDistance,
+      setBuildNeighborlist,
+    } as unknown as LammpsWeb);
+    store
+      .getActions()
+      .extractAndApplyAtomifyCommands(
+        "bond 3 4 1.1\n  #/bond 5 9 1.25\n#/camera position 3 4 5\n#/camera target 0 0 -2",
+      );
+    expect(setBondDistance.mock.calls).toEqual([
+      [{ atomType1: 5, atomType2: 9, distance: 1.25 }],
+    ]);
+    expect(setBuildNeighborlist).toHaveBeenCalledWith(true);
+    expect(store.getState().cameraPosition?.toArray()).toEqual([3, 4, 5]);
+    expect(store.getState().cameraTarget?.toArray()).toEqual([0, 0, -2]);
+  });
+
   describe("setPaused", () => {
     it("forwards to the engine proxy, which owns run control", () => {
       const setPaused = vi.fn();

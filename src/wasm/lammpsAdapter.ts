@@ -1,19 +1,6 @@
-import { GROUP_LABEL_PREFIX } from "../utils/lammpsGroups";
-import {
-  modifierAxisLabels,
-  parseUnitStyle,
-  type UnitStyle,
-} from "../utils/units";
-import { v4 as uuidv4 } from "uuid";
-import type {
-  LAMMPSWeb as NativeLammps,
-  LammpsModule,
-  ModifierCategory,
-  ModifierSnapshot,
-} from "lammps.js";
-import { ModifierType } from "../types";
+import type { LAMMPSWeb as NativeLammps, LammpsModule } from "lammps.js";
 import { KOKKOS_THREADS } from "../utils/kokkos";
-import type { EngineModifier, EnginePerAtom } from "./engineFrame";
+import { ModifierReader } from "./modifierReader";
 
 /**
  * Drives the lammps.js native LAMMPSWeb inside the engine worker: the run
@@ -26,38 +13,7 @@ import type { EngineModifier, EnginePerAtom } from "./engineFrame";
 export const SYNC_FIX_ID = "atomify_sync";
 const CANCEL_MESSAGE = "Atomify::canceled";
 const PAUSE_POLL_MS = 100;
-
-const COMPUTE_TYPES: Record<string, ModifierType> = {
-  pressure: ModifierType.ComputePressure,
-  temp: ModifierType.ComputeTemp,
-  pe: ModifierType.ComputePE,
-  ke: ModifierType.ComputeKE,
-  rdf: ModifierType.ComputeRDF,
-  msd: ModifierType.ComputeMSD,
-  vacf: ModifierType.ComputeVACF,
-  com: ModifierType.ComputeCOM,
-  gyration: ModifierType.ComputeGyration,
-  "ke/atom": ModifierType.ComputeKEAtom,
-  "property/atom": ModifierType.ComputePropertyAtom,
-  "cluster/atom": ModifierType.ComputeClusterAtom,
-  "cna/atom": ModifierType.ComputeCNAAtom,
-};
-
-const FIX_TYPES: Record<string, ModifierType> = {
-  "ave/chunk": ModifierType.FixAveChunk,
-  "ave/histo": ModifierType.FixAveHisto,
-  "ave/time": ModifierType.FixAveTime,
-};
-
-function modifierType(category: ModifierCategory, style: string): ModifierType {
-  if (category === "compute") {
-    return COMPUTE_TYPES[style] ?? ModifierType.ComputeOther;
-  }
-  if (category === "fix") {
-    return FIX_TYPES[style] ?? ModifierType.FixOther;
-  }
-  return ModifierType.VariableOther;
-}
+const STOP_GRACE_MS = 300;
 
 /** Resolve on the next macrotask without setTimeout's nested 4ms clamp. */
 const yieldToEventLoop = (() => {
@@ -82,34 +38,7 @@ export class LammpsAdapter {
   private readonly module: LammpsModule;
   private readonly native: NativeLammps;
 
-  private unitStyle?: UnitStyle;
-  observeOutput(line: string) {
-    const units = parseUnitStyle(line);
-    if (units) this.unitStyle = units;
-  }
-  getUnitStyle() {
-    return this.unitStyle;
-  }
-  // Private atom variables expose optional native properties without parsing
-  // atom_style commands (hybrid styles and read_restart work too).
-  private readonly radiusFlagName = `atomify_radius_flag_${uuidv4().replaceAll("-", "")}`;
-  private readonly radiusName = `${this.radiusFlagName}_values`;
-
-  private readonly groupPrefix = `atomify_groups_${uuidv4().replaceAll("-", "")}_`;
-  private groups = new Map<string, { flag: string; values: string }>();
-
-  /** Build variable commands in JS; the input interpreter executes them. */
-  prepareGroupVariables(names: string[]): string {
-    this.groups.clear();
-    return names
-      .map((name, i) => {
-        const flag = `${this.groupPrefix}${i}_exists`;
-        const values = `${this.groupPrefix}${i}_mask`;
-        this.groups.set(`${GROUP_LABEL_PREFIX}${name}`, { flag, values });
-        return `variable ${flag} equal is_defined(group,${name})\nvariable ${values} atom gmask(${name})\n`;
-      })
-      .join("");
-  }
+  readonly modifiers: ModifierReader;
 
   private syncFrequency = 1;
   // KOKKOS threads for the constant startup args. Fixed for the session:
@@ -140,6 +69,7 @@ export class LammpsAdapter {
   ) {
     this.module = module;
     this.native = native;
+    this.modifiers = new ModifierReader(module, native);
     this.multithreaded = options.multithreaded ?? true;
     this.installStepCallback();
   }
@@ -152,11 +82,11 @@ export class LammpsAdapter {
     ) => {
       promise.then(
         () => {
-          this.module.HEAP32[donePtr / 4] = 1;
+          this.module.HEAP32[donePtr / Int32Array.BYTES_PER_ELEMENT] = 1;
         },
         () => {
-          this.module.HEAP32[errPtr / 4] = 1;
-          this.module.HEAP32[donePtr / 4] = 1;
+          this.module.HEAP32[errPtr / Int32Array.BYTES_PER_ELEMENT] = 1;
+          this.module.HEAP32[donePtr / Int32Array.BYTES_PER_ELEMENT] = 1;
         },
       );
     };
@@ -245,7 +175,7 @@ export class LammpsAdapter {
     } catch (error) {
       console.error("Failed to request graceful stop:", error);
     }
-    setTimeout(() => this.finishRun(), 300);
+    setTimeout(() => this.finishRun(), STOP_GRACE_MS);
   }
 
   /** Resolve the active runFile promise exactly once. */
@@ -258,8 +188,7 @@ export class LammpsAdapter {
   }
 
   start(): boolean {
-    this.groups.clear();
-    this.unitStyle = undefined;
+    this.modifiers.reset();
     this.lastError = "";
     this.cancelRequested = false;
     // Startup args are CONSTANT for the module's whole life: Kokkos::initialize
@@ -315,10 +244,6 @@ export class LammpsAdapter {
     this.cancelRequested = false;
   }
 
-  runCommand(command: string) {
-    this.native.runCommand(command);
-  }
-
   /**
    * Never rejects: run failures (including cancellation) are stored and
    * surfaced through getErrorMessage, which the run pipeline checks after
@@ -333,12 +258,7 @@ export class LammpsAdapter {
     this.paused = false;
     this.runFinished = false;
 
-    // Definitions survive LAMMPS clear and evaluate against the current atom
-    // style. Define them before execution: commands are forbidden mid-run.
-    this.native.runCommand(
-      `variable ${this.radiusFlagName} equal extract_setting(radius_flag)`,
-    );
-    this.native.runCommand(`variable ${this.radiusName} atom radius`);
+    this.modifiers.installRadiusVariables();
 
     // Installed globally (works before the box exists), so every run in
     // every include'd file fires the step callback — no script injection.
@@ -376,181 +296,5 @@ export class LammpsAdapter {
 
   getErrorMessage(): string {
     return this.lastError || this.native.getLastErrorMessage();
-  }
-
-  // --- Bonds (topology + distance-derived from the neighborlist) ---
-
-  setBondDistance(type1: number, type2: number, distance: number) {
-    this.native.setBondDistance(type1, type2, distance);
-  }
-
-  clearBondDistances() {
-    this.native.clearBondDistances();
-  }
-
-  setBuildNeighborlist(buildNeighborlist: boolean) {
-    this.native.setBuildNeighborlist(buildNeighborlist);
-  }
-
-  // --- Computes / fixes / variables ---
-
-  /**
-   * Invoke and sync one modifier, treating a LAMMPS error as "no data yet".
-   *
-   * The final snapshot the worker takes after every script (so `run 0`
-   * structure views get a frame) can reach computes LAMMPS never
-   * initialized: a script without any run/minimize never calls init(), so
-   * e.g. `compute rdf` has no neighbor list and invoking it throws "Trying
-   * to build an occasional neighbor list before initialization is
-   * complete". LAMMPS errors are recoverable exceptions in library mode, so
-   * skip that modifier (the caller falls back to its static info) instead of
-   * failing the whole snapshot — and with it the run.
-   */
-  private trySyncModifier(
-    category: ModifierCategory,
-    name: string,
-  ): ModifierSnapshot | null {
-    try {
-      return this.native.syncModifier(category, name);
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Snapshot every tracked compute/fix/variable — invoking each and copying
-   * its scalar and 1D series out of the wasm heap — plus, when a per-atom
-   * coloring target is set, that compute's per-atom float64 values. Used by
-   * the worker to fill each streamed EngineFrame; every array is a fresh copy
-   * the worker can transfer. Must run in the synchronous step window
-   * (touches the heap).
-   */
-  snapshotModifiers(
-    perAtomTarget: { category: ModifierCategory; name: string } | null,
-    particleCount: number,
-  ): {
-    modifiers: EngineModifier[];
-    perAtom: EnginePerAtom | null;
-    radii: Float32Array | null;
-    groups: { names: string[]; masks: Uint32Array };
-  } {
-    this.native.syncModifiers();
-    let infos = this.native.listModifiers();
-    const hasNativeRadii =
-      this.trySyncModifier("variable", this.radiusFlagName)?.scalar === 1;
-    let radii: Float32Array | null = null;
-    if (hasNativeRadii && this.trySyncModifier("variable", this.radiusName)) {
-      const view = this.native.getModifierPerAtom("variable", this.radiusName);
-      radii = new Float32Array(
-        this.module.HEAPF64.subarray(view.ptr / 8, view.ptr / 8 + view.length),
-      );
-    }
-    infos = infos.filter(
-      (i) =>
-        i.name !== this.radiusFlagName &&
-        i.name !== this.radiusName &&
-        !i.name.startsWith(this.groupPrefix),
-    );
-
-    const modifiers: EngineModifier[] = infos.map((info) => {
-      const snap = this.trySyncModifier(info.category, info.name);
-      const series = (snap?.series ?? []).map((s) => {
-        const xBase = s.x.ptr / 4;
-        const yBase = s.y.ptr / 4;
-        return {
-          name: s.name,
-          label: s.label,
-          x: new Float32Array(
-            this.module.HEAPF32.subarray(xBase, xBase + s.x.length),
-          ),
-          y: new Float32Array(
-            this.module.HEAPF32.subarray(yBase, yBase + s.y.length),
-          ),
-        };
-      });
-      return {
-        name: info.name,
-        category: info.category,
-        type: modifierType(info.category, info.style),
-        style: info.style,
-        isPerAtom: snap?.isPerAtom ?? info.isPerAtom,
-        hasScalar: snap?.hasScalar ?? info.hasScalar,
-        clearPerSync: snap?.clearPerSync ?? info.clearPerSync,
-        ...modifierAxisLabels(
-          info.category,
-          info.style,
-          snap?.xLabel ?? info.xLabel,
-          snap?.yLabel ?? info.yLabel,
-          this.unitStyle,
-        ),
-        scalar: snap?.scalar ?? 0,
-        series,
-      };
-    });
-
-    const activeGroups = new Map(
-      [...this.groups].filter(
-        ([, group]) =>
-          this.trySyncModifier("variable", group.flag)?.scalar === 1,
-      ),
-    );
-    for (const [name] of activeGroups) {
-      modifiers.push({
-        name,
-        category: "compute",
-        type: ModifierType.ComputeOther,
-        style: "group/membership",
-        isPerAtom: true,
-        hasScalar: false,
-        clearPerSync: false,
-        xLabel: "",
-        yLabel: "Membership",
-        scalar: 0,
-        series: [],
-      });
-    }
-    let perAtom: EnginePerAtom | null = null;
-    if (perAtomTarget) {
-      const info = infos.find(
-        (i) =>
-          i.category === perAtomTarget.category &&
-          i.name === perAtomTarget.name,
-      );
-      if (info?.isPerAtom) {
-        const view = this.native.getModifierPerAtom(
-          perAtomTarget.category,
-          perAtomTarget.name,
-        );
-        const base = view.ptr / 8;
-        perAtom = {
-          category: perAtomTarget.category,
-          name: perAtomTarget.name,
-          values: new Float64Array(
-            this.module.HEAPF64.subarray(base, base + view.length),
-          ),
-        };
-      }
-    }
-
-    // One compact bitset per atom supports changing the selected group while
-    // paused without entering the asyncify-suspended engine.
-    const names = [...activeGroups.keys()];
-    const masks = new Uint32Array(names.length ? particleCount : 0);
-    for (let bit = 0; bit < names.length; bit++) {
-      const flag = 1 << bit;
-      if (names[bit] === `${GROUP_LABEL_PREFIX}all`) {
-        for (let i = 0; i < particleCount; i++) masks[i] |= flag;
-        continue;
-      }
-      const group = activeGroups.get(names[bit])!;
-      if (!this.trySyncModifier("variable", group.values)) continue;
-      const view = this.native.getModifierPerAtom("variable", group.values);
-      const values = this.module.HEAPF64.subarray(
-        view.ptr / 8,
-        view.ptr / 8 + view.length,
-      );
-      for (let i = 0; i < particleCount; i++) if (values[i]) masks[i] |= flag;
-    }
-    return { modifiers, perAtom, radii, groups: { names, masks } };
   }
 }

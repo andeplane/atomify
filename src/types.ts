@@ -1,5 +1,11 @@
 import type { EngineFrame, EngineSeries } from "./wasm/engineFrame";
 
+export interface BondDistance {
+  atomType1: number;
+  atomType2: number;
+  distance: number;
+}
+
 /**
  * The main thread's handle on the LAMMPS engine (implemented by
  * LammpsWorkerProxy; the wasm module itself lives in the engine worker).
@@ -19,7 +25,7 @@ export type LammpsWeb = {
   setSyncFrequency: (every: number) => void;
   setBuildNeighborlist: (buildNeighborlist: boolean) => void;
   /** Register a per-type-pair max bond distance for dynamic bond rendering. */
-  setBondDistance: (type1: number, type2: number, distance: number) => void;
+  setBondDistance: (bond: BondDistance) => void;
   /** Clear all registered dynamic-bond distances. */
   clearBondDistances: () => void;
   getIsRunning: () => boolean;

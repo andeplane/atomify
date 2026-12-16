@@ -8,6 +8,7 @@
  * heap pointers on the main thread — the wasm module lives only in the worker.
  */
 
+import { XYZ_COMPONENTS, BOX_MATRIX_ELEMENTS } from "./heap";
 import type { ModifierCategory } from "lammps.js";
 import type { ModifierType, Wall } from "../types";
 import type { UnitStyle } from "../utils/units";
@@ -106,9 +107,9 @@ export function emptyEngineFrame(): EngineFrame {
     bondCount: 0,
     bondFirst: new Float32Array(0),
     bondSecond: new Float32Array(0),
-    boxMatrix: new Float32Array(9),
-    origin: new Float32Array(3),
-    dimension: 3,
+    boxMatrix: new Float32Array(BOX_MATRIX_ELEMENTS),
+    origin: new Float32Array(XYZ_COMPONENTS),
+    dimension: XYZ_COMPONENTS,
     unitStyle: undefined,
     runMode: 0,
     runStepsDone: 0,
@@ -163,22 +164,26 @@ const groupValues = new WeakMap<EngineFrame, Map<string, Float64Array>>();
 export function perAtomValues(frame: EngineFrame, name: string): Float64Array {
   const bit = frame.groups.names.indexOf(name);
   if (bit >= 0) {
-    let cache = groupValues.get(frame);
-    if (!cache) {
-      cache = new Map();
-      groupValues.set(frame, cache);
-    }
-    let values = cache.get(name);
-    if (!values) {
-      const masks = frame.groups.masks;
-      values = new Float64Array(masks.length);
-      for (let i = 0; i < masks.length; i++) values[i] = (masks[i] >>> bit) & 1;
-      cache.set(name, values);
-    }
-    return values;
+    return groupMembership(frame, name, bit);
   }
   if (frame.perAtom?.category === "compute" && frame.perAtom.name === name) {
     return frame.perAtom.values;
   }
   return new Float64Array(0);
+}
+
+function groupMembership(frame: EngineFrame, name: string, bit: number) {
+  let cache = groupValues.get(frame);
+  if (!cache) {
+    cache = new Map();
+    groupValues.set(frame, cache);
+  }
+  let values = cache.get(name);
+  if (!values) {
+    const masks = frame.groups.masks;
+    values = new Float64Array(masks.length);
+    for (let i = 0; i < masks.length; i++) values[i] = (masks[i] >>> bit) & 1;
+    cache.set(name, values);
+  }
+  return values;
 }

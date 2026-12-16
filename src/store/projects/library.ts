@@ -5,7 +5,13 @@
  */
 
 import { thunk } from "easy-peasy";
-import { listRuns, reconcileRuns, RUNS_DIR } from "../../storage";
+import {
+  listRuns,
+  reconcileRuns,
+  RUNS_DIR,
+  type ProjectStorage,
+  type ProjectMeta,
+} from "../../storage";
 import { projectAnalysisNotebook } from "../../utils/AnalyzeNotebook";
 import { track } from "../../utils/metrics";
 import {
@@ -14,7 +20,137 @@ import {
   isStaleExampleCopy,
   storageFor,
 } from "./helpers";
-import type { ProjectsModel } from "./types";
+import type {
+  ProjectsModel,
+  CreateProjectPayload,
+  ActiveProject,
+} from "./types";
+
+async function findProject(
+  storage: ProjectStorage,
+  { dirName, quick }: { dirName: string; quick: boolean },
+) {
+  const metas = await storage.listProjects();
+  let meta = metas.find((m) => m.dirName === dirName);
+  if (!meta) return;
+  if (!quick && isStaleExampleCopy(meta)) {
+    // One-time migration: rewritten on disk, so the next open is a no-op.
+    // Only metrics depend on it, so a failed write must not block opening.
+    try {
+      meta = await storage.updateProjectMeta(dirName, {
+        source: { type: "duplicate" },
+      });
+    } catch (error) {
+      console.warn("Could not migrate stale example source", error);
+    }
+  }
+  return meta;
+}
+
+// Fetch lazy files before creating the project. A failed download must leave no project.
+async function loadFiles(sources: CreateProjectPayload["files"]) {
+  const files: { fileName: string; content: string }[] = [];
+  for (const file of sources) {
+    let content = file.content;
+    if (content === undefined && file.url) {
+      const response = await fetch(file.url);
+      if (!response.ok) {
+        throw new Error(
+          `Could not download ${file.fileName} (HTTP ${response.status}).`,
+        );
+      }
+      content = await response.text();
+    }
+    files.push({ fileName: file.fileName, content: content ?? "" });
+  }
+
+  return files;
+}
+
+async function createProjectFiles(
+  storage: ProjectStorage,
+  payload: CreateProjectPayload,
+) {
+  const files = await loadFiles(payload.files);
+  const scripts = files.filter((f) =>
+    isScriptFile(f.fileName, payload.inputScript),
+  );
+  const inputScript =
+    payload.inputScript ??
+    (scripts.length === 1 ? scripts[0].fileName : undefined);
+
+  const meta = await storage.createProject({
+    displayName: payload.displayName,
+    color: payload.color,
+    source: payload.source,
+    inputScript,
+  });
+  for (const file of files) {
+    await storage.write(meta.dirName, file.fileName, file.content);
+  }
+  // A starter notebook that shares the project filesystem — generated once,
+  // owned by the user afterwards. Curated notebooks (uploaded/example) win.
+  const hasNotebook = files.some((f) => f.fileName.endsWith(".ipynb"));
+  if (!hasNotebook) {
+    await storage.write(
+      meta.dirName,
+      "analysis.ipynb",
+      JSON.stringify(projectAnalysisNotebook(meta)),
+    );
+  }
+
+  return { meta, inputScript };
+}
+
+interface ProjectLocation {
+  storage: ProjectStorage;
+  dirName: ProjectMeta["dirName"];
+}
+
+/** Preserve binary content and nested directories, keeping the destination's
+ * fresh project identity. Duplicates skip runs, saved quick projects keep them. */
+async function copyProjectFiles(
+  from: ProjectLocation,
+  to: ProjectLocation,
+  { includeRuns }: { includeRuns: boolean },
+) {
+  for (const entry of await from.storage.list(from.dirName)) {
+    if (entry.path === ".atomify" || (!includeRuns && entry.path === RUNS_DIR))
+      continue;
+    if (entry.type === "directory") {
+      await copyTree(
+        from.storage,
+        from.dirName,
+        to.storage,
+        to.dirName,
+        entry.path,
+      );
+    } else {
+      const data = await from.storage.read(from.dirName, entry.path);
+      await to.storage.write(to.dirName, entry.path, data);
+    }
+  }
+}
+
+async function readProjectContents(
+  storage: ProjectStorage,
+  meta: ActiveProject["meta"],
+  activeRun: ProjectsModel["activeRun"],
+  notify?: (message: string) => void,
+) {
+  const owned = new Set(activeRun ? [activeRun.runId] : []);
+  const interrupted = await reconcileRuns(storage, meta.dirName, owned);
+  if (interrupted.length) {
+    notify?.(
+      `${interrupted.length} interrupted ${interrupted.length === 1 ? "run" : "runs"} found in ${meta.displayName}.`,
+    );
+  }
+  const [files, runs] = await Promise.all([
+    storage.list(meta.dirName),
+    listRuns(storage, meta.dirName),
+  ]);
+  return { files, runs };
+}
 
 export const libraryThunks: Pick<
   ProjectsModel,
@@ -28,52 +164,29 @@ export const libraryThunks: Pick<
   | "saveQuickAsProject"
 > = {
   initialize: thunk(async (actions, _, { injections }) => {
-    const projects = await injections.libraryStorage.listProjects();
-    actions.setProjects(projects);
+    actions.setProjects(await injections.libraryStorage.listProjects());
   }),
 
   openProject: thunk(
     async (actions, { dirName, quick = false, tab }, helpers) => {
       const storage = storageFor(helpers.injections, quick);
-      const metas = await storage.listProjects();
-      let meta = metas.find((m) => m.dirName === dirName);
+      const meta = await findProject(storage, { dirName, quick });
       if (!meta) {
         actions.setNotice(`Project ${dirName} was not found.`);
         return;
       }
-      if (!quick && isStaleExampleCopy(meta)) {
-        // One-time migration: rewritten on disk, so the next open is a no-op.
-        // Only metrics depend on it, so a failed write must not block opening.
-        try {
-          meta = await storage.updateProjectMeta(dirName, {
-            source: { type: "duplicate" },
-          });
-        } catch (error) {
-          console.warn("Could not migrate stale example source", error);
-        }
-      }
-      const owned = new Set(
-        helpers.getState().activeRun
-          ? [helpers.getState().activeRun!.runId]
-          : [],
+      const { files, runs } = await readProjectContents(
+        storage,
+        meta,
+        helpers.getState().activeRun,
+        actions.setNotice,
       );
-      const interrupted = await reconcileRuns(storage, dirName, owned);
-      if (interrupted.length > 0) {
-        actions.setNotice(
-          `${interrupted.length} interrupted ${interrupted.length === 1 ? "run" : "runs"} found in ${meta.displayName}.`,
-        );
-      }
-      const [files, runs] = await Promise.all([
-        storage.list(dirName),
-        listRuns(storage, dirName),
-      ]);
       actions.clearFileContents();
       actions.setActive({ meta, quick, files, runs });
-      const hasRuns = runs.length > 0;
       actions.setScreen({
         name: "project",
         dirName,
-        tab: tab ?? (hasRuns ? "runs" : "files"),
+        tab: tab ?? (runs.length ? "runs" : "files"),
       });
       // No dirName in metrics — it is user content (PII policy).
       track("Project.Open", { quick, runCount: runs.length });
@@ -86,63 +199,18 @@ export const libraryThunks: Pick<
       return;
     }
     const storage = storageFor(injections, active.quick);
-    const owned = new Set(
-      getState().activeRun ? [getState().activeRun!.runId] : [],
+    const { files, runs } = await readProjectContents(
+      storage,
+      active.meta,
+      getState().activeRun,
     );
-    await reconcileRuns(storage, active.meta.dirName, owned);
-    const [files, runs] = await Promise.all([
-      storage.list(active.meta.dirName),
-      listRuns(storage, active.meta.dirName),
-    ]);
     actions.setActive({ ...active, files, runs });
   }),
 
   createProject: thunk(async (actions, payload, helpers) => {
     const storage = storageFor(helpers.injections, payload.quick ?? false);
 
-    // Fetch lazy (url-only) files first so creation is all-or-nothing.
-    const files: { fileName: string; content: string }[] = [];
-    for (const file of payload.files) {
-      let content = file.content;
-      if (content === undefined && file.url) {
-        const response = await fetch(file.url);
-        if (!response.ok) {
-          throw new Error(
-            `Could not download ${file.fileName} (HTTP ${response.status}).`,
-          );
-        }
-        content = await response.text();
-      }
-      files.push({ fileName: file.fileName, content: content ?? "" });
-    }
-
-    const scripts = files.filter((f) =>
-      isScriptFile(f.fileName, payload.inputScript),
-    );
-    const inputScript =
-      payload.inputScript ??
-      (scripts.length === 1 ? scripts[0].fileName : undefined);
-
-    const meta = await storage.createProject({
-      displayName: payload.displayName,
-      color: payload.color,
-      source: payload.source,
-      inputScript,
-    });
-    for (const file of files) {
-      await storage.write(meta.dirName, file.fileName, file.content);
-    }
-    // A starter notebook that shares the project filesystem — generated once,
-    // owned by the user afterwards. Curated notebooks (uploaded/example) win.
-    const hasNotebook = files.some((f) => f.fileName.endsWith(".ipynb"));
-    if (!hasNotebook) {
-      await storage.write(
-        meta.dirName,
-        "analysis.ipynb",
-        JSON.stringify(projectAnalysisNotebook(meta)),
-      );
-    }
-
+    const { meta, inputScript } = await createProjectFiles(storage, payload);
     if (!payload.quick) {
       const projects = await helpers.injections.libraryStorage.listProjects();
       actions.setProjects(projects);
@@ -204,30 +272,11 @@ export const libraryThunks: Pick<
     // files survive (a text-only detour through CreateProjectPayload would
     // empty them); the copied notebook overwrites the template createProject
     // generated.
-    const library = storageFor(injections, false);
-    const entries = await storage.list(sourceDirName);
-    for (const entry of entries) {
-      // Exact match: a user file named ".atomify-notes.txt" must be copied;
-      // only the identity directory itself stays behind.
-      if (entry.path === RUNS_DIR || entry.path === ".atomify") {
-        continue;
-      }
-      if (entry.type === "directory") {
-        await copyTree(
-          storage,
-          sourceDirName,
-          library,
-          meta.dirName,
-          entry.path,
-        );
-      } else {
-        await library.write(
-          meta.dirName,
-          entry.path,
-          await storage.read(sourceDirName, entry.path),
-        );
-      }
-    }
+    await copyProjectFiles(
+      { storage, dirName: sourceDirName },
+      { storage: injections.libraryStorage, dirName: meta.dirName },
+      { includeRuns: false },
+    );
     track("Project.Duplicate", {});
     await actions.refreshActive();
   }),
@@ -240,8 +289,7 @@ export const libraryThunks: Pick<
     }
     await injections.libraryStorage.deleteProject(dirName);
     track("Project.Delete", {});
-    const projects = await injections.libraryStorage.listProjects();
-    actions.setProjects(projects);
+    actions.setProjects(await injections.libraryStorage.listProjects());
     if (getState().active?.meta.dirName === dirName) {
       actions.setActive(undefined);
       actions.setScreen({ name: "home" });
@@ -250,7 +298,7 @@ export const libraryThunks: Pick<
 
   saveQuickAsProject: thunk(async (actions, _, helpers) => {
     const active = helpers.getState().active;
-    if (!active || !active.quick) {
+    if (!active?.quick) {
       return;
     }
     await actions.flushPendingSaves();
@@ -262,29 +310,12 @@ export const libraryThunks: Pick<
       inputScript: active.meta.inputScript,
     });
     // Everything materializes: working tree AND completed runs (ADR-003).
-    const entries = await scratchStorage.list(active.meta.dirName);
-    for (const entry of entries) {
-      if (entry.path === ".atomify") {
-        continue; // fresh identity: keep the new project.json
-      }
-      if (entry.type === "directory") {
-        await copyTree(
-          scratchStorage,
-          active.meta.dirName,
-          libraryStorage,
-          meta.dirName,
-          entry.path,
-        );
-      } else {
-        await libraryStorage.write(
-          meta.dirName,
-          entry.path,
-          await scratchStorage.read(active.meta.dirName, entry.path),
-        );
-      }
-    }
-    const projects = await libraryStorage.listProjects();
-    actions.setProjects(projects);
+    await copyProjectFiles(
+      { storage: scratchStorage, dirName: active.meta.dirName },
+      { storage: libraryStorage, dirName: meta.dirName },
+      { includeRuns: true },
+    );
+    actions.setProjects(await libraryStorage.listProjects());
     track("Project.SavedFromQuickRun", {});
     await actions.openProject({ dirName: meta.dirName });
   }),
