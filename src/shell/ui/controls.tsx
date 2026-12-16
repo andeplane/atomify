@@ -3,128 +3,19 @@
  * switch, popover menus and section labels.
  */
 
-import {
-  useEffect,
-  useRef,
-  type ButtonHTMLAttributes,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
+import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
 import type { RunStatus } from "../../storage";
 
 /** Monospace font stack for inline styles (the --font-mono token). */
 export const MONO = "var(--font-mono)";
 
-// --- Buttons ----------------------------------------------------------------
-
-type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
-  children?: ReactNode;
-};
-
-export const PrimaryButton = ({ style, children, ...rest }: ButtonProps) => (
-  <button
-    className="shell-primary-hover"
-    style={{
-      display: "inline-flex",
-      alignItems: "center",
-      gap: 8,
-      padding: "9px 14px",
-      borderRadius: "var(--radius)",
-      border: "none",
-      background: "var(--accent)",
-      color: "var(--on-accent)",
-      fontWeight: 700,
-      fontSize: 13,
-      cursor: rest.disabled ? "not-allowed" : "pointer",
-      fontFamily: "inherit",
-      opacity: rest.disabled ? 0.55 : 1,
-      ...style,
-    }}
-    {...rest}
-  >
-    {children}
-  </button>
-);
-
-export const GhostButton = ({ style, children, ...rest }: ButtonProps) => (
-  <button
-    className="shell-hoverable"
-    style={{
-      display: "inline-flex",
-      alignItems: "center",
-      gap: 7,
-      padding: "9px 14px",
-      borderRadius: "var(--radius)",
-      border: "1px solid var(--border-strong)",
-      background: "transparent",
-      color: "var(--text)",
-      fontWeight: 600,
-      fontSize: 13,
-      cursor: rest.disabled ? "not-allowed" : "pointer",
-      fontFamily: "inherit",
-      opacity: rest.disabled ? 0.55 : 1,
-      ...style,
-    }}
-    {...rest}
-  >
-    {children}
-  </button>
-);
-
-export const DangerButton = ({ style, children, ...rest }: ButtonProps) => (
-  <button
-    className="shell-danger-hover"
-    style={{
-      display: "inline-flex",
-      alignItems: "center",
-      gap: 7,
-      padding: "9px 18px",
-      borderRadius: "var(--radius)",
-      border: "none",
-      background: "var(--bad)",
-      color: "var(--on-accent)",
-      fontWeight: 700,
-      fontSize: 13,
-      cursor: "pointer",
-      fontFamily: "inherit",
-      ...style,
-    }}
-    {...rest}
-  >
-    {children}
-  </button>
-);
-
-/** 28px square icon action used in table rows. */
-export const RowIconButton = ({
-  hover = "shell-icon-hover",
-  style,
-  children,
-  ...rest
-}: ButtonProps & { hover?: string }) => (
-  <button
-    className={hover}
-    style={{
-      width: 28,
-      height: 28,
-      borderRadius: 7,
-      border: "none",
-      background: "transparent",
-      color: "var(--text-3)",
-      cursor: "pointer",
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      flexShrink: 0,
-      ...style,
-    }}
-    {...rest}
-  >
-    {children}
-  </button>
-);
-
-// --- Pills / chips ----------------------------------------------------------
+export { Popover, MenuItem, MenuDivider } from "./menu";
+export {
+  PrimaryButton,
+  GhostButton,
+  DangerButton,
+  RowIconButton,
+} from "./buttons";
 
 export const RunningPill = ({ label = "Running" }: { label?: string }) => (
   <span
@@ -279,7 +170,7 @@ export const ToggleSwitch = ({
 }: {
   on: boolean;
   onToggle: () => void;
-} & Omit<ButtonProps, "onClick">) => (
+} & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick">) => (
   <button
     onClick={onToggle}
     role="switch"
@@ -312,117 +203,6 @@ export const ToggleSwitch = ({
       }}
     />
   </button>
-);
-
-// --- Popover menu -----------------------------------------------------------
-
-export const Popover = ({
-  open,
-  onClose,
-  children,
-  minWidth = 216,
-  testId,
-  align = "right",
-}: {
-  open: boolean;
-  onClose: () => void;
-  children: ReactNode;
-  minWidth?: number;
-  testId?: string;
-  /** Which edge of the anchor the popover lines up with. */
-  align?: "left" | "right";
-}) => {
-  const ref = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onDown = (event: MouseEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) {
-        onClose();
-      }
-    };
-    // Defer so the opening click doesn't immediately close it.
-    const id = setTimeout(() => document.addEventListener("mousedown", onDown));
-    return () => {
-      clearTimeout(id);
-      document.removeEventListener("mousedown", onDown);
-    };
-  }, [open, onClose]);
-  if (!open) {
-    return null;
-  }
-  return (
-    <div
-      ref={ref}
-      data-testid={testId}
-      style={{
-        position: "absolute",
-        top: "calc(100% + 6px)",
-        [align]: 0,
-        zIndex: 100,
-        minWidth,
-        background: "var(--surface)",
-        border: "1px solid var(--border-strong)",
-        borderRadius: 12,
-        boxShadow: "var(--shadow)",
-        padding: 6,
-        display: "flex",
-        flexDirection: "column",
-        gap: 1,
-      }}
-    >
-      {children}
-    </div>
-  );
-};
-
-export const MenuItem = ({
-  label,
-  hint,
-  danger = false,
-  onClick,
-  testId,
-}: {
-  label: string;
-  hint?: string;
-  danger?: boolean;
-  onClick: () => void;
-  testId?: string;
-}) => (
-  <button
-    onClick={onClick}
-    data-testid={testId}
-    className="shell-hoverable"
-    style={{
-      display: "flex",
-      flexDirection: "column",
-      alignItems: "flex-start",
-      gap: 1,
-      padding: "8px 11px",
-      borderRadius: 8,
-      border: "none",
-      background: "transparent",
-      color: danger ? "var(--bad)" : "var(--text)",
-      fontWeight: 600,
-      fontSize: 13,
-      cursor: "pointer",
-      fontFamily: "inherit",
-      textAlign: "left",
-      width: "100%",
-    }}
-  >
-    {label}
-    {hint && (
-      <span style={{ fontSize: 11, fontWeight: 500, color: "var(--text-3)" }}>
-        {hint}
-      </span>
-    )}
-  </button>
-);
-
-export const MenuDivider = () => (
-  <div style={{ height: 1, background: "var(--border)", margin: "4px 6px" }} />
 );
 
 // --- Section label ----------------------------------------------------------
