@@ -14,25 +14,22 @@ import RunSidePanel from "./RunSidePanel";
 import RunViewport from "./RunViewport";
 import { useRunOutputs } from "./useRunOutputs";
 
-const RunDetail = ({ runId }: { runId: string }) => {
-  const [colorsOpen, setColorsOpen] = useState(false);
+function useRunState(runId: string) {
   const active = useStoreState((state) => state.projects.active);
   const loadedWorkdir = useStoreState((s) => s.simulation.loadedWorkdir);
-  const [continueOpen, setContinueOpen] = useState(false);
   const residentRun = useStoreState((s) => s.projects.residentRun);
   const runQueue = useStoreState((s) => s.projects.runQueue);
   const activeRun = useStoreState((state) => state.projects.activeRun);
-  const lammpsOutput = useStoreState((state) => state.simulation.lammpsOutput);
 
   const dirName = active?.meta.dirName;
   const entry = active?.runs.find((run) => run.runId === runId);
   const meta = entry?.meta ?? null;
   const live = activeRun?.runId === runId && activeRun?.dirName === dirName;
 
+  const completedAndIdle = meta?.status === "completed" && !activeRun;
   const canContinue =
-    meta?.status === "completed" &&
+    completedAndIdle &&
     !meta.viewOnly &&
-    !activeRun &&
     !runQueue.length &&
     residentRun?.dirName === dirName &&
     residentRun?.runId === runId &&
@@ -40,10 +37,18 @@ const RunDetail = ({ runId }: { runId: string }) => {
 
   const viewStructure =
     meta?.viewOnly &&
-    meta.status === "completed" &&
-    !activeRun &&
+    completedAndIdle &&
     loadedWorkdir === `${dirName}/runs/${runId}`;
 
+  return { active, dirName, meta, live, canContinue, viewStructure };
+}
+
+const RunDetail = ({ runId }: { runId: string }) => {
+  const [colorsOpen, setColorsOpen] = useState(false);
+  const [continueOpen, setContinueOpen] = useState(false);
+  const lammpsOutput = useStoreState((state) => state.simulation.lammpsOutput);
+  const { active, dirName, meta, live, canContinue, viewStructure } =
+    useRunState(runId);
   const { log, frameUrl, outputs } = useRunOutputs({ live, dirName, runId });
 
   // Following console.

@@ -9,7 +9,7 @@ import { useState } from "react";
 import type { CSSProperties } from "react";
 import { Tooltip } from "antd";
 import { useStoreActions, useStoreState } from "../hooks";
-import type { Screen } from "../store/projects";
+import type { ActiveProject, Screen } from "../store/projects";
 import { useShellUI } from "./ShellContext";
 import FilesTab from "./FilesTab";
 import EditorScreen from "./EditorScreen";
@@ -18,31 +18,11 @@ import RunDetail from "./RunDetail";
 import { ChevronDownIcon, DotsIcon, InfoIcon, PlayIcon } from "./icons";
 import { MenuDivider, MenuItem, MONO, Popover, RunningPill } from "./ui";
 
-const ProjectWorkspace = ({
-  screen,
-}: {
-  screen: Screen & { name: "project" };
-}) => {
-  const active = useStoreState((state) => state.projects.active);
-  const activeRun = useStoreState((state) => state.projects.activeRun);
-  const setScreen = useStoreActions((actions) => actions.projects.setScreen);
-  const refreshActive = useStoreActions(
-    (actions) => actions.projects.refreshActive,
-  );
-  const duplicateProject = useStoreActions(
-    (actions) => actions.projects.duplicateProject,
-  );
+function useProjectExport() {
   const exportProject = useStoreActions(
     (actions) => actions.projects.exportProject,
   );
-  const saveQuickAsProject = useStoreActions(
-    (actions) => actions.projects.saveQuickAsProject,
-  );
   const ui = useShellUI();
-
-  const [runMenuOpen, setRunMenuOpen] = useState(false);
-  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
-
   const downloadProject = async (includeRuns: boolean) => {
     try {
       const result = await exportProject({ includeRuns });
@@ -66,6 +46,88 @@ const ProjectWorkspace = ({
     }
   };
 
+  return downloadProject;
+}
+
+function projectTabs(active: ActiveProject) {
+  const fileCount = active.files.filter(
+    (file) => !file.path.startsWith(".atomify") && file.type !== "directory",
+  ).length;
+
+  const tabs: {
+    key: "files" | "runs" | "notebook";
+    label: string;
+    count: string | null;
+  }[] = [
+    { key: "files", label: "Files", count: String(fileCount) },
+    { key: "runs", label: "Runs", count: String(active.runs.length) },
+  ];
+  if (!active.quick) {
+    tabs.push({ key: "notebook", label: "Notebook", count: null });
+  }
+
+  return tabs;
+}
+
+const tabStyle = ({ isActive }: { isActive: boolean }): CSSProperties => {
+  return {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 7,
+    padding: "7px 12px",
+    border: "none",
+    borderBottom: `2px solid ${isActive ? "var(--accent)" : "transparent"}`,
+    background: "transparent",
+    cursor: "pointer",
+    fontFamily: "inherit",
+    fontSize: 13.5,
+    fontWeight: isActive ? 700 : 500,
+    color: isActive ? "var(--text)" : "var(--text-2)",
+  };
+};
+
+function WorkspaceContent({
+  screen,
+}: {
+  screen: Extract<Screen, { name: "project" }>;
+}) {
+  switch (screen.tab) {
+    case "files":
+      return screen.filePath ? (
+        <EditorScreen filePath={screen.filePath} />
+      ) : (
+        <FilesTab />
+      );
+    case "runs":
+      return screen.runId ? <RunDetail runId={screen.runId} /> : <RunsTab />;
+    case "notebook":
+      return null; // Kept mounted by Shell across tab switches.
+  }
+}
+
+function ProjectWorkspace({
+  screen,
+}: {
+  screen: Screen & { name: "project" };
+}) {
+  const active = useStoreState((state) => state.projects.active);
+  const activeRun = useStoreState((state) => state.projects.activeRun);
+  const setScreen = useStoreActions((actions) => actions.projects.setScreen);
+  const refreshActive = useStoreActions(
+    (actions) => actions.projects.refreshActive,
+  );
+  const duplicateProject = useStoreActions(
+    (actions) => actions.projects.duplicateProject,
+  );
+  const saveQuickAsProject = useStoreActions(
+    (actions) => actions.projects.saveQuickAsProject,
+  );
+  const ui = useShellUI();
+
+  const [runMenuOpen, setRunMenuOpen] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+
+  const downloadProject = useProjectExport();
   if (!active || active.meta.dirName !== screen.dirName) {
     return (
       <div
@@ -86,55 +148,12 @@ const ProjectWorkspace = ({
 
   const meta = active.meta;
   const running = activeRun?.dirName === meta.dirName;
-  const fileCount = active.files.filter(
-    (file) => !file.path.startsWith(".atomify") && file.type !== "directory",
-  ).length;
-
-  const tabs: {
-    key: "files" | "runs" | "notebook";
-    label: string;
-    count: string | null;
-  }[] = [
-    { key: "files", label: "Files", count: String(fileCount) },
-    { key: "runs", label: "Runs", count: String(active.runs.length) },
-  ];
-  if (!active.quick) {
-    tabs.push({ key: "notebook", label: "Notebook", count: null });
-  }
-
-  const tabStyle = (key: string): CSSProperties => {
-    const isActive = screen.tab === key;
-    return {
-      display: "inline-flex",
-      alignItems: "center",
-      gap: 7,
-      padding: "7px 12px",
-      border: "none",
-      borderBottom: `2px solid ${isActive ? "var(--accent)" : "transparent"}`,
-      background: "transparent",
-      cursor: "pointer",
-      fontFamily: "inherit",
-      fontSize: 13.5,
-      fontWeight: isActive ? 700 : 500,
-      color: isActive ? "var(--text)" : "var(--text-2)",
-    };
-  };
-
+  const canRun = ui.engineReady && !running;
+  const tabs = projectTabs(active);
   const goTab = (tab: "files" | "runs" | "notebook") => {
     setScreen({ name: "project", dirName: meta.dirName, tab });
     void refreshActive();
   };
-
-  const content =
-    screen.tab === "files" && screen.filePath ? (
-      <EditorScreen filePath={screen.filePath} />
-    ) : screen.tab === "files" ? (
-      <FilesTab />
-    ) : screen.tab === "runs" && screen.runId ? (
-      <RunDetail runId={screen.runId} />
-    ) : screen.tab === "runs" ? (
-      <RunsTab />
-    ) : null; // Notebook: rendered by the Shell so it survives tab switches.
 
   return (
     <>
@@ -271,7 +290,7 @@ const ProjectWorkspace = ({
               <Tooltip title={ui.engineReady ? "" : "Engine loading…"}>
                 <button
                   onClick={() => void ui.runProject()}
-                  disabled={!ui.engineReady || running}
+                  disabled={!canRun}
                   data-testid="run-simulation"
                   className="shell-primary-hover"
                   style={{
@@ -285,9 +304,8 @@ const ProjectWorkspace = ({
                     color: "var(--on-accent)",
                     fontWeight: 700,
                     fontSize: 13,
-                    cursor:
-                      ui.engineReady && !running ? "pointer" : "not-allowed",
-                    opacity: ui.engineReady && !running ? 1 : 0.6,
+                    cursor: canRun ? "pointer" : "not-allowed",
+                    opacity: canRun ? 1 : 0.6,
                     fontFamily: "inherit",
                   }}
                 >
@@ -433,7 +451,7 @@ const ProjectWorkspace = ({
             <button
               key={tab.key}
               onClick={() => goTab(tab.key)}
-              style={tabStyle(tab.key)}
+              style={tabStyle({ isActive: screen.tab === tab.key })}
               data-testid={`tab-${tab.key}`}
             >
               {tab.label}
@@ -456,9 +474,9 @@ const ProjectWorkspace = ({
         </div>
       </div>
 
-      {content}
+      <WorkspaceContent screen={screen} />
     </>
   );
-};
+}
 
 export default ProjectWorkspace;

@@ -151,6 +151,145 @@ function runSummary(entry: RunListEntry, live: boolean): string {
   return parts.length ? parts.join(" · ") : meta.status;
 }
 
+function QueuedRun({ item }: { item: Extract<RunItem, { kind: "queued" }> }) {
+  const icon = statusIcon("queued");
+  const params = varsLabel(item.request.vars);
+  return (
+    <div
+      data-testid={`queued-run-${item.queueIndex}`}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 18,
+        padding: "15px 20px",
+        borderRadius: 14,
+        border: "1px dashed var(--border-strong)",
+        background: "var(--surface)",
+        opacity: 0.75,
+      }}
+    >
+      <span
+        style={{
+          width: 30,
+          height: 30,
+          borderRadius: "50%",
+          flexShrink: 0,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          background: icon.bg,
+          color: icon.color,
+        }}
+      >
+        {icon.icon}
+      </span>
+      <div style={{ width: 64, flexShrink: 0 }}>
+        <div style={{ fontSize: 14, fontWeight: 800, color: "var(--text-3)" }}>
+          queued
+        </div>
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            minWidth: 0,
+          }}
+        >
+          <span
+            style={{
+              fontFamily: MONO,
+              fontSize: 12.5,
+              fontWeight: 600,
+              color: "var(--text)",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {item.request.inputScript}
+          </span>
+          {params && (
+            <Chip accent mono>
+              {params}
+            </Chip>
+          )}
+        </div>
+        <div style={{ fontSize: 12, color: "var(--text-2)", marginTop: 2 }}>
+          starts when the current run finishes
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SweepHeader({
+  items,
+  sweepId,
+  runQueue,
+  onCancel,
+}: {
+  items: RunItem[];
+  sweepId: string;
+  runQueue: RunRequest[];
+  onCancel: () => void;
+}) {
+  const group = items.filter((i) => itemSweepId(i) === sweepId);
+  const groupSize = group.length;
+  const range = sweepRangeLabel(group);
+  const remaining = runQueue.filter(
+    (request) => request.sweepId === sweepId,
+  ).length;
+  return (
+    <div
+      data-testid={`sweep-header-${sweepId}`}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 12,
+        padding: "8px 20px 0",
+        marginTop: 4,
+      }}
+    >
+      <span
+        style={{
+          fontSize: 11.5,
+          fontWeight: 700,
+          textTransform: "uppercase",
+          letterSpacing: "0.06em",
+          color: "var(--text-3)",
+          flexShrink: 0,
+        }}
+      >
+        Sweep{range ? ` · ${range}` : ""} · {groupSize} runs
+      </span>
+      <span style={{ flex: 1, height: 1, background: "var(--border)" }} />
+      {remaining > 0 && (
+        <button
+          onClick={onCancel}
+          data-testid="cancel-remaining"
+          className="shell-outline-danger-hover"
+          style={{
+            padding: "4px 10px",
+            borderRadius: 7,
+            border: "1px solid var(--border-strong)",
+            background: "transparent",
+            color: "var(--text-2)",
+            fontWeight: 600,
+            fontSize: 11.5,
+            cursor: "pointer",
+            fontFamily: "inherit",
+            flexShrink: 0,
+          }}
+        >
+          Cancel remaining ({remaining})
+        </button>
+      )}
+    </div>
+  );
+}
+
 const RunsTab = () => {
   const active = useStoreState((state) => state.projects.active);
   const activeRun = useStoreState((state) => state.projects.activeRun);
@@ -201,136 +340,19 @@ const RunsTab = () => {
     const previousSweepId =
       index > 0 ? itemSweepId(items[index - 1]) : undefined;
     if (sweepId && sweepId !== previousSweepId) {
-      const group = items.filter((i) => itemSweepId(i) === sweepId);
-      const groupSize = group.length;
-      const range = sweepRangeLabel(group);
-      const remaining = runQueue.filter(
-        (request) => request.sweepId === sweepId,
-      ).length;
       rows.push(
-        <div
+        <SweepHeader
           key={`header-${sweepId}-${index}`}
-          data-testid={`sweep-header-${sweepId}`}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 12,
-            padding: "8px 20px 0",
-            marginTop: 4,
-          }}
-        >
-          <span
-            style={{
-              fontSize: 11.5,
-              fontWeight: 700,
-              textTransform: "uppercase",
-              letterSpacing: "0.06em",
-              color: "var(--text-3)",
-              flexShrink: 0,
-            }}
-          >
-            Sweep{range ? ` · ${range}` : ""} · {groupSize} runs
-          </span>
-          <span style={{ flex: 1, height: 1, background: "var(--border)" }} />
-          {remaining > 0 && (
-            <button
-              onClick={() => cancelQueuedRuns()}
-              data-testid="cancel-remaining"
-              className="shell-outline-danger-hover"
-              style={{
-                padding: "4px 10px",
-                borderRadius: 7,
-                border: "1px solid var(--border-strong)",
-                background: "transparent",
-                color: "var(--text-2)",
-                fontWeight: 600,
-                fontSize: 11.5,
-                cursor: "pointer",
-                fontFamily: "inherit",
-                flexShrink: 0,
-              }}
-            >
-              Cancel remaining ({remaining})
-            </button>
-          )}
-        </div>,
+          items={items}
+          sweepId={sweepId}
+          runQueue={runQueue}
+          onCancel={() => cancelQueuedRuns()}
+        />,
       );
     }
 
     if (item.kind === "queued") {
-      const icon = statusIcon("queued");
-      const params = varsLabel(item.request.vars);
-      rows.push(
-        <div
-          key={`queued-${item.queueIndex}`}
-          data-testid={`queued-run-${item.queueIndex}`}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 18,
-            padding: "15px 20px",
-            borderRadius: 14,
-            border: "1px dashed var(--border-strong)",
-            background: "var(--surface)",
-            opacity: 0.75,
-          }}
-        >
-          <span
-            style={{
-              width: 30,
-              height: 30,
-              borderRadius: "50%",
-              flexShrink: 0,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              background: icon.bg,
-              color: icon.color,
-            }}
-          >
-            {icon.icon}
-          </span>
-          <div style={{ width: 64, flexShrink: 0 }}>
-            <div
-              style={{ fontSize: 14, fontWeight: 800, color: "var(--text-3)" }}
-            >
-              queued
-            </div>
-          </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                minWidth: 0,
-              }}
-            >
-              <span
-                style={{
-                  fontFamily: MONO,
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  color: "var(--text)",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {item.request.inputScript}
-              </span>
-              {params && (
-                <Chip accent mono>
-                  {params}
-                </Chip>
-              )}
-            </div>
-            <div style={{ fontSize: 12, color: "var(--text-2)", marginTop: 2 }}>
-              starts when the current run finishes
-            </div>
-          </div>
-        </div>,
-      );
+      rows.push(<QueuedRun key={`queued-${item.queueIndex}`} item={item} />);
       return;
     }
 

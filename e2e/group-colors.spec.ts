@@ -1,5 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { createBlankProject, gotoApp, waitForEngine } from "./helpers";
+
+const GROUP_READY_TIMEOUT = 60_000;
+const MEMBERSHIP_CHANGE_TIMEOUT = 30_000;
 
 const script = `units lj
 atom_style atomic
@@ -14,9 +17,7 @@ include groups.inc
 run 100000
 `;
 
-test("runtime groups can color paused atoms and follow dynamic membership", async ({
-  page,
-}) => {
+async function createGroupProject(page: Page) {
   await gotoApp(page);
   await createBlankProject(page, "Group colors", "group-colors");
   await page.getByTestId("upload-input").setInputFiles([
@@ -30,6 +31,20 @@ test("runtime groups can color paused atoms and follow dynamic membership", asyn
     },
   ]);
   await waitForEngine(page);
+}
+
+async function runUntilTrackedGroupAppears(page: Page) {
+  // The first atom leaves the group at step 200. Pause at the first
+  // frame with the group, before the next Playwright polling round trip.
+  await page.evaluate(async () => {
+    const path = "/atomify/src/store/index.ts";
+    const store = (await import(path)).default;
+    const unsubscribe = store.subscribe(() => {
+      if (!store.getState().simulationStatus.computes["Group: tracked"]) return;
+      unsubscribe();
+      store.getActions().simulation.setPaused(true);
+    });
+  });
   await page.getByTestId("run-file-in.groups").click();
   await expect
     .poll(
@@ -40,39 +55,44 @@ test("runtime groups can color paused atoms and follow dynamic membership", asyn
             (await import(path)).default.getState().simulationStatus.computes,
           );
         }),
-      { timeout: 60_000 },
+      { timeout: GROUP_READY_TIMEOUT },
     )
     .toContain("Group: tracked");
+}
+
+function atomColors(page: Page) {
+  return page.evaluate(async () => {
+    const path = "/atomify/src/store/index.ts";
+    const { engine } = await import(path),
+      p = engine.particles,
+      v = engine.visualizer;
+    const attr = p.geometry?.getAttribute("atomColor");
+    return [1, 2]
+      .map((id) => {
+        const i = p.indices.indexOf(id);
+        return attr
+          ? { r: attr.getX(i), b: attr.getZ(i) }
+          : v.colorTexture.getRGBA(id);
+      })
+      .map((c) => (c.r > c.b ? "member" : "outside"));
+  });
+}
+
+async function verifyMembershipColors(page: Page) {
   const pause = async (value: boolean) =>
     page.evaluate(async (value) => {
       const path = "/atomify/src/store/index.ts";
       (await import(path)).default.getActions().simulation.setPaused(value);
     }, value);
-  await pause(true);
   await page.getByTestId("color-atoms").click();
   await page.locator(".ant-select").first().click();
   await page.getByText("tracked", { exact: true }).click();
-  const colors = () =>
-    page.evaluate(async () => {
-      const path = "/atomify/src/store/index.ts";
-      const { engine } = await import(path),
-        p = engine.particles,
-        v = engine.visualizer;
-      const attr = p.geometry?.getAttribute("atomColor");
-      return [1, 2]
-        .map((id) => {
-          const i = p.indices.indexOf(id);
-          return attr
-            ? { r: attr.getX(i), b: attr.getZ(i) }
-            : v.colorTexture.getRGBA(id);
-        })
-        .map((c) => (c.r > c.b ? "member" : "outside"));
-    });
+  const colors = () => atomColors(page);
   await expect.poll(colors).toEqual(["member", "outside"]);
   await page.getByRole("button", { name: "Close", exact: true }).last().click();
   await pause(false);
   await expect
-    .poll(colors, { timeout: 30_000 })
+    .poll(colors, { timeout: MEMBERSHIP_CHANGE_TIMEOUT })
     .toEqual(["outside", "outside"]);
   await pause(true);
   await page.getByTestId("color-atoms").click();
@@ -89,4 +109,12 @@ test("runtime groups can color paused atoms and follow dynamic membership", asyn
     }),
   ).toEqual([]);
   await page.getByRole("button", { name: "Stop", exact: true }).click();
+}
+
+test("runtime groups can color paused atoms and follow dynamic membership", async ({
+  page,
+}) => {
+  await createGroupProject(page);
+  await runUntilTrackedGroupAppears(page);
+  await verifyMembershipColors(page);
 });

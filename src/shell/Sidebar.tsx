@@ -27,6 +27,13 @@ import {
 } from "./icons";
 import { HELP_URL } from "./helpUrl";
 import AboutModal, { AUTHOR_NAME, AUTHOR_URL } from "./modals/AboutModal";
+import {
+  type SidebarSectionProps,
+  projectButtonStyle,
+  projectsListStyle,
+  settingsButtonStyle,
+  engineChipStyle,
+} from "./sidebarStyles";
 import { ColorDot, PulseDot } from "./ui";
 
 /** Persisted collapse choice — the rail should survive reloads. */
@@ -122,56 +129,11 @@ const NavLink = ({
   </a>
 );
 
-const Sidebar = () => {
-  const screen = useStoreState((state) => state.projects.screen);
-  const projects = useStoreState((state) => state.projects.projects);
-  const activeRun = useStoreState((state) => state.projects.activeRun);
-  const theme = useStoreState((state) => state.settings.theme);
-  const engineError = useStoreState((state) => state.app.engineError);
-  const status = useStoreState((state) => state.app.status);
-  const setTheme = useStoreActions((actions) => actions.settings.setTheme);
+function SidebarHeader({
+  collapsed,
+  toggleCollapsed,
+}: SidebarSectionProps & { toggleCollapsed: () => void }) {
   const setScreen = useStoreActions((actions) => actions.projects.setScreen);
-  const changeTheme = (next: ThemeName) => {
-    track("Theme.Change", { theme: next });
-    setTheme(next);
-  };
-  const openProject = useStoreActions(
-    (actions) => actions.projects.openProject,
-  );
-  const ui = useShellUI();
-  const [aboutOpen, setAboutOpen] = useState(false);
-
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
-  const toggleCollapsed = () =>
-    setCollapsed((previous) => {
-      const next = !previous;
-      try {
-        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
-      } catch {
-        // best effort
-      }
-      return next;
-    });
-
-  const themeButtonStyle = (mode: "dark" | "light"): CSSProperties => ({
-    width: 30,
-    height: 28,
-    borderRadius: 7,
-    border: "none",
-    cursor: "pointer",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    background: theme === mode ? "var(--accent)" : "transparent",
-    color: theme === mode ? "var(--on-accent)" : "var(--text-3)",
-  });
-
   const collapseButton = (
     <button
       onClick={toggleCollapsed}
@@ -200,6 +162,238 @@ const Sidebar = () => {
   );
 
   return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: collapsed ? "column" : "row",
+        alignItems: "center",
+        gap: collapsed ? 6 : 11,
+        padding: collapsed ? "16px 0 10px" : "20px 18px 16px",
+      }}
+    >
+      <div
+        onClick={() => setScreen({ name: "home" })}
+        data-testid="sidebar-logo"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 11,
+          cursor: "pointer",
+          minWidth: 0,
+          flex: collapsed ? undefined : 1,
+        }}
+      >
+        <AtomLogo />
+        {!collapsed && (
+          <span
+            style={{
+              fontWeight: 800,
+              fontSize: 17,
+              letterSpacing: "-0.02em",
+              color: "var(--text)",
+            }}
+          >
+            Atomify
+          </span>
+        )}
+      </div>
+      {collapseButton}
+    </div>
+  );
+}
+
+function SidebarProjects({ collapsed }: SidebarSectionProps) {
+  const screen = useStoreState((state) => state.projects.screen);
+  const projects = useStoreState((state) => state.projects.projects);
+  const activeRun = useStoreState((state) => state.projects.activeRun);
+  const openProject = useStoreActions(
+    (actions) => actions.projects.openProject,
+  );
+  return (
+    <>
+      {projects.map((project) => {
+        const active =
+          screen.name === "project" && screen.dirName === project.dirName;
+        const running = activeRun?.dirName === project.dirName;
+        return (
+          <button
+            key={project.dirName}
+            onClick={() => openProject({ dirName: project.dirName })}
+            data-testid={`sidebar-project-${project.dirName}`}
+            title={collapsed ? project.displayName : undefined}
+            className={active ? undefined : "shell-hoverable"}
+            style={projectButtonStyle({ active, collapsed })}
+          >
+            <ColorDot color={project.color} />
+            {!collapsed && (
+              <span
+                style={{
+                  flex: 1,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  textAlign: "left",
+                }}
+              >
+                {project.displayName}
+              </span>
+            )}
+            {running &&
+              (collapsed ? (
+                <span style={{ position: "absolute", top: 4, right: 8 }}>
+                  <PulseDot size={5} />
+                </span>
+              ) : (
+                <PulseDot />
+              ))}
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+function EngineStatus({ collapsed }: SidebarSectionProps) {
+  const engineError = useStoreState((state) => state.app.engineError);
+  const status = useStoreState((state) => state.app.status);
+
+  const percent = status ? ` ${Math.ceil(100 * status.progress)}%` : "";
+  const label = engineError
+    ? `Engine unavailable: ${engineError}`
+    : `Engine loading…${percent}`;
+  return (
+    <div
+      data-testid={engineError ? "engine-error-chip" : "engine-loading-chip"}
+      role={engineError ? "alert" : "status"}
+      title={collapsed ? label : undefined}
+      aria-label={collapsed && engineError ? label : undefined}
+      style={engineChipStyle({ collapsed })}
+    >
+      {engineError ? <span aria-hidden="true">!</span> : <PulseDot size={7} />}
+      {!collapsed && <span style={{ flex: 1 }}>{label}</span>}
+    </div>
+  );
+}
+
+function SidebarFooter({ collapsed }: SidebarSectionProps) {
+  const theme = useStoreState((state) => state.settings.theme);
+  const setTheme = useStoreActions((actions) => actions.settings.setTheme);
+  const changeTheme = (next: ThemeName) => {
+    track("Theme.Change", { theme: next });
+    setTheme(next);
+  };
+  const ui = useShellUI();
+  const themeButtonStyle = (mode: "dark" | "light"): CSSProperties => ({
+    width: 30,
+    height: 28,
+    borderRadius: 7,
+    border: "none",
+    cursor: "pointer",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    background: theme === mode ? "var(--accent)" : "transparent",
+    color: theme === mode ? "var(--on-accent)" : "var(--text-3)",
+  });
+
+  return (
+    <div
+      style={{
+        padding: collapsed ? "12px 10px" : 12,
+        borderTop: "1px solid var(--border)",
+        display: "flex",
+        flexDirection: collapsed ? "column" : "row",
+        gap: 8,
+        alignItems: "center",
+      }}
+    >
+      {collapsed ? (
+        <button
+          onClick={() => changeTheme(theme === "dark" ? "light" : "dark")}
+          title={theme === "dark" ? "Switch to light" : "Switch to dark"}
+          data-testid="theme-flip"
+          className="shell-hoverable shell-hoverable-text"
+          style={{
+            width: 30,
+            height: 28,
+            borderRadius: 7,
+            border: "none",
+            cursor: "pointer",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "transparent",
+            color: "var(--text-3)",
+          }}
+        >
+          {theme === "dark" ? <SunIcon /> : <MoonIcon />}
+        </button>
+      ) : (
+        <div
+          style={{
+            display: "flex",
+            background: "var(--surface-2)",
+            borderRadius: 9,
+            padding: 3,
+            gap: 2,
+          }}
+        >
+          <button
+            onClick={() => changeTheme("dark")}
+            title="Dark"
+            data-testid="theme-dark"
+            style={themeButtonStyle("dark")}
+          >
+            <MoonIcon />
+          </button>
+          <button
+            onClick={() => changeTheme("light")}
+            title="Light"
+            data-testid="theme-light"
+            style={themeButtonStyle("light")}
+          >
+            <SunIcon />
+          </button>
+        </div>
+      )}
+      <button
+        onClick={() => ui.openSettings()}
+        data-testid="sidebar-settings"
+        title={collapsed ? "Settings" : undefined}
+        className="shell-hoverable shell-hoverable-text"
+        style={settingsButtonStyle({ collapsed })}
+      >
+        <SlidersIcon />
+        {!collapsed && "Settings"}
+      </button>
+    </div>
+  );
+}
+const Sidebar = () => {
+  const screen = useStoreState((state) => state.projects.screen);
+  const setScreen = useStoreActions((actions) => actions.projects.setScreen);
+  const ui = useShellUI();
+  const [aboutOpen, setAboutOpen] = useState(false);
+
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCollapsed = () =>
+    setCollapsed((previous) => {
+      const next = !previous;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {
+        // best effort
+      }
+      return next;
+    });
+
+  return (
     <aside
       data-testid="sidebar"
       data-collapsed={collapsed ? "true" : "false"}
@@ -213,43 +407,7 @@ const Sidebar = () => {
         borderRight: "1px solid var(--border)",
       }}
     >
-      <div
-        style={{
-          display: "flex",
-          flexDirection: collapsed ? "column" : "row",
-          alignItems: "center",
-          gap: collapsed ? 6 : 11,
-          padding: collapsed ? "16px 0 10px" : "20px 18px 16px",
-        }}
-      >
-        <div
-          onClick={() => setScreen({ name: "home" })}
-          data-testid="sidebar-logo"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 11,
-            cursor: "pointer",
-            minWidth: 0,
-            flex: collapsed ? undefined : 1,
-          }}
-        >
-          <AtomLogo />
-          {!collapsed && (
-            <span
-              style={{
-                fontWeight: 800,
-                fontSize: 17,
-                letterSpacing: "-0.02em",
-                color: "var(--text)",
-              }}
-            >
-              Atomify
-            </span>
-          )}
-        </div>
-        {collapseButton}
-      </div>
+      <SidebarHeader collapsed={collapsed} toggleCollapsed={toggleCollapsed} />
 
       <nav
         style={{
@@ -261,16 +419,7 @@ const Sidebar = () => {
       >
         <div
           data-testid="sidebar-projects-section"
-          style={{
-            flex: "1 1 auto",
-            minHeight: 0,
-            overflowY: "auto",
-            overflowX: "hidden",
-            padding: collapsed ? "0 10px 16px" : "0 12px 12px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
-          }}
+          style={projectsListStyle({ collapsed })}
         >
           <NavButton
             active={screen.name === "home"}
@@ -320,60 +469,7 @@ const Sidebar = () => {
             </button>
           </div>
 
-          {projects.map((project) => {
-            const active =
-              screen.name === "project" && screen.dirName === project.dirName;
-            const running = activeRun?.dirName === project.dirName;
-            return (
-              <button
-                key={project.dirName}
-                onClick={() => openProject({ dirName: project.dirName })}
-                data-testid={`sidebar-project-${project.dirName}`}
-                title={collapsed ? project.displayName : undefined}
-                className={active ? undefined : "shell-hoverable"}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: collapsed ? "center" : "flex-start",
-                  gap: collapsed ? 0 : 10,
-                  width: "100%",
-                  padding: collapsed ? "9px 0" : "7px 12px",
-                  borderRadius: 9,
-                  border: "none",
-                  cursor: "pointer",
-                  background: active ? "var(--accent-soft)" : "transparent",
-                  color: active ? "var(--text)" : "var(--text-2)",
-                  fontWeight: active ? 700 : 500,
-                  fontSize: 13.5,
-                  fontFamily: "inherit",
-                  position: "relative",
-                }}
-              >
-                <ColorDot color={project.color} />
-                {!collapsed && (
-                  <span
-                    style={{
-                      flex: 1,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      textAlign: "left",
-                    }}
-                  >
-                    {project.displayName}
-                  </span>
-                )}
-                {running &&
-                  (collapsed ? (
-                    <span style={{ position: "absolute", top: 4, right: 8 }}>
-                      <PulseDot size={5} />
-                    </span>
-                  ) : (
-                    <PulseDot />
-                  ))}
-              </button>
-            );
-          })}
+          <SidebarProjects collapsed={collapsed} />
 
           {!collapsed && (
             <button
@@ -403,52 +499,7 @@ const Sidebar = () => {
         </div>
       </nav>
 
-      {!ui.engineReady && (
-        <div
-          data-testid={
-            engineError ? "engine-error-chip" : "engine-loading-chip"
-          }
-          role={engineError ? "alert" : "status"}
-          title={
-            collapsed
-              ? engineError
-                ? `Engine unavailable: ${engineError}`
-                : `Engine loading…${status ? ` ${Math.ceil(100 * status.progress)}%` : ""}`
-              : undefined
-          }
-          aria-label={
-            collapsed && engineError
-              ? `Engine unavailable: ${engineError}`
-              : undefined
-          }
-          style={{
-            margin: collapsed ? "0 10px 10px" : "0 12px 10px",
-            padding: collapsed ? "8px 0" : "8px 12px",
-            borderRadius: 9,
-            background: "var(--surface-2)",
-            border: "1px solid var(--border)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: collapsed ? "center" : "flex-start",
-            gap: 9,
-            fontSize: 12,
-            color: "var(--text-2)",
-          }}
-        >
-          {engineError ? (
-            <span aria-hidden="true">!</span>
-          ) : (
-            <PulseDot size={7} />
-          )}
-          {!collapsed && (
-            <span style={{ flex: 1 }}>
-              {engineError
-                ? `Engine unavailable: ${engineError}`
-                : `Engine loading…${status ? ` ${Math.ceil(100 * status.progress)}%` : ""}`}
-            </span>
-          )}
-        </div>
-      )}
+      {!ui.engineReady && <EngineStatus collapsed={collapsed} />}
 
       <div
         style={{
@@ -507,92 +558,7 @@ const Sidebar = () => {
         )}
       </div>
 
-      <div
-        style={{
-          padding: collapsed ? "12px 10px" : 12,
-          borderTop: "1px solid var(--border)",
-          display: "flex",
-          flexDirection: collapsed ? "column" : "row",
-          gap: 8,
-          alignItems: "center",
-        }}
-      >
-        {collapsed ? (
-          <button
-            onClick={() => changeTheme(theme === "dark" ? "light" : "dark")}
-            title={theme === "dark" ? "Switch to light" : "Switch to dark"}
-            data-testid="theme-flip"
-            className="shell-hoverable shell-hoverable-text"
-            style={{
-              width: 30,
-              height: 28,
-              borderRadius: 7,
-              border: "none",
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              background: "transparent",
-              color: "var(--text-3)",
-            }}
-          >
-            {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-          </button>
-        ) : (
-          <div
-            style={{
-              display: "flex",
-              background: "var(--surface-2)",
-              borderRadius: 9,
-              padding: 3,
-              gap: 2,
-            }}
-          >
-            <button
-              onClick={() => changeTheme("dark")}
-              title="Dark"
-              data-testid="theme-dark"
-              style={themeButtonStyle("dark")}
-            >
-              <MoonIcon />
-            </button>
-            <button
-              onClick={() => changeTheme("light")}
-              title="Light"
-              data-testid="theme-light"
-              style={themeButtonStyle("light")}
-            >
-              <SunIcon />
-            </button>
-          </div>
-        )}
-        <button
-          onClick={() => ui.openSettings()}
-          data-testid="sidebar-settings"
-          title={collapsed ? "Settings" : undefined}
-          className="shell-hoverable shell-hoverable-text"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: collapsed ? "center" : "flex-start",
-            gap: collapsed ? 0 : 10,
-            flex: collapsed ? undefined : 1,
-            width: collapsed ? 30 : undefined,
-            padding: collapsed ? "6px 0" : "8px 10px",
-            borderRadius: 9,
-            border: "none",
-            background: "transparent",
-            color: "var(--text-2)",
-            fontWeight: 500,
-            fontSize: 13.5,
-            fontFamily: "inherit",
-            cursor: "pointer",
-          }}
-        >
-          <SlidersIcon />
-          {!collapsed && "Settings"}
-        </button>
-      </div>
+      <SidebarFooter collapsed={collapsed} />
       <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
     </aside>
   );

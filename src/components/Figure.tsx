@@ -1,17 +1,34 @@
 import { Modal, Empty, Button } from "antd";
 import { DownloadOutlined } from "@ant-design/icons";
 import { Compute, Fix, Variable, PlotData } from "../types";
-import {
-  useEffect,
-  useState,
-  useId,
-  useMemo,
-  useRef,
-  type ReactNode,
-} from "react";
+import { useEffect, useState, useId, useMemo, type ReactNode } from "react";
 import { useStoreState } from "../hooks";
 import Dygraph from "dygraphs";
 import { exportPlotDataToCsv } from "../utils/exportCsv";
+
+const legendFormatter: NonNullable<
+  ConstructorParameters<typeof Dygraph>[2]
+>["legendFormatter"] = function (data) {
+  // Without a hovered point (data.x == null) still list the series
+  // names and colors — an empty legend box reads as a bug.
+  const hovering = data.x != null;
+  let html = '<div class="dygraph-custom-legend">';
+  data.series.forEach(function (series) {
+    if (!series.isVisible) return;
+    const color = series.color;
+    html +=
+      '<span class="dygraph-legend-dot" style="color: ' +
+      color +
+      ';">● </span>';
+    html += series.labelHTML;
+    if (hovering) {
+      html += ": " + series.yHTML;
+    }
+    html += "<br/>";
+  });
+  html += "</div>";
+  return html;
+};
 
 /** Legacy default figure size: most of the window, 4:3. */
 export function defaultFigureWidth(): number {
@@ -66,68 +83,21 @@ export const FigureGraph = ({
   const graphWidth = width ?? defaultFigureWidth();
   const graphHeight = height ?? (graphWidth * 3) / 4;
 
-  // Extract plot configuration from either modifier or plotData
-  const plotConfig = useMemo(() => {
-    const source = modifier || plotData;
-    // The `FigureGraphProps` type guarantees that `source` will always be defined.
-    return {
-      data1D: source.data1D,
-      xLabel: source.xLabel,
-      yLabel: source.yLabel,
-      name: source.name,
-    };
-  }, [
-    modifier?.name,
-    modifier?.xLabel,
-    modifier?.yLabel,
-    modifier?.data1D,
-    plotData?.name,
-    plotData?.xLabel,
-    plotData?.yLabel,
-    plotData?.data1D,
-  ]);
+  const { data1D, xLabel, yLabel, name } = modifier || plotData;
+  const plotConfig = useMemo(
+    () => ({ data1D, xLabel, yLabel, name }),
+    [data1D, xLabel, yLabel, name],
+  );
 
-  // Only set syncDataPoints when a modifier is provided
-  // Use ref to track previous modifier name to detect actual changes
-  const prevModifierNameRef = useRef<string | undefined>(undefined);
-
+  // Store updates recreate modifier objects. Subscribe by name so a streamed
+  // sample cannot cause a second subscription and another store update.
+  const modifierName = modifier?.name;
   useEffect(() => {
-    if (modifier && modifierType && onToggleSyncDataPoints) {
-      const modifierName = modifier.name;
-      const prevModifierName = prevModifierNameRef.current;
-
-      // Only update if modifier name actually changed (not just object reference)
-      if (prevModifierName !== modifierName) {
-        // Cleanup previous modifier if name changed
-        if (prevModifierName !== undefined) {
-          onToggleSyncDataPoints(prevModifierName, modifierType, false);
-        }
-
-        // Set up new modifier
-        onToggleSyncDataPoints(modifierName, modifierType, true);
-        prevModifierNameRef.current = modifierName;
-      }
-
-      return () => {
-        // Cleanup on unmount
-        if (prevModifierNameRef.current !== undefined) {
-          onToggleSyncDataPoints(
-            prevModifierNameRef.current,
-            modifierType,
-            false,
-          );
-          prevModifierNameRef.current = undefined;
-        }
-      };
-    } else {
-      // Reset ref when modifier is removed
-      prevModifierNameRef.current = undefined;
-    }
-    // Keyed on the modifier NAME, not the object: store updates (immer)
-    // recreate the entry object every toggle/sync, and re-running the
-    // cleanup/setup cycle on identity changes would flip syncDataPoints
-    // off/on forever. The body only acts on name changes anyway.
-  }, [modifier?.name, modifierType, onToggleSyncDataPoints]);
+    if (modifierName === undefined || !modifierType || !onToggleSyncDataPoints)
+      return;
+    onToggleSyncDataPoints(modifierName, modifierType, true);
+    return () => onToggleSyncDataPoints(modifierName, modifierType, false);
+  }, [modifierName, modifierType, onToggleSyncDataPoints]);
 
   useEffect(() => {
     if (plotConfig?.data1D && !graph) {
@@ -149,27 +119,7 @@ export const FigureGraph = ({
           "#eb2f96",
           "#722ed1",
         ],
-        legendFormatter: function (data) {
-          // Without a hovered point (data.x == null) still list the series
-          // names and colors — an empty legend box reads as a bug.
-          const hovering = data.x != null;
-          let html = '<div class="dygraph-custom-legend">';
-          data.series.forEach(function (series) {
-            if (!series.isVisible) return;
-            const color = series.color;
-            html +=
-              '<span class="dygraph-legend-dot" style="color: ' +
-              color +
-              ';">● </span>';
-            html += series.labelHTML;
-            if (hovering) {
-              html += ": " + series.yHTML;
-            }
-            html += "<br/>";
-          });
-          html += "</div>";
-          return html;
-        },
+        legendFormatter,
       });
       setGraph(g);
     }

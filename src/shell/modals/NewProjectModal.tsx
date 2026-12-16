@@ -44,11 +44,86 @@ interface NewProjectModalProps {
   onClose: () => void;
 }
 
-const NewProjectModal = ({
-  open,
-  initialExampleId,
+function uploadedArchive(source: Source, uploads: File[]) {
+  // A single .zip upload is an import: unpack it as a whole project
+  // (an exported project's .atomify/project.json supplies defaults;
+  // the name field above wins).
+  return source === "upload" &&
+    uploads.length === 1 &&
+    uploads[0].name.toLowerCase().endsWith(".zip")
+    ? uploads[0]
+    : null;
+}
+
+interface ProjectContents {
+  files: NewProjectFile[];
+  binaries: File[];
+  inputScript?: string;
+  sourceMeta: { type: Source; exampleId?: string };
+}
+
+async function projectContents(
+  source: Source,
+  uploads: File[],
+  example: Example | undefined,
+): Promise<ProjectContents | undefined> {
+  if (source === "example") {
+    if (!example) return undefined;
+    return {
+      files: exampleProjectFiles(example),
+      inputScript: example.inputScript,
+      sourceMeta: { type: source, exampleId: example.id },
+      binaries: [],
+    };
+  }
+  if (source === "blank")
+    return { files: [], sourceMeta: { type: source }, binaries: [] };
+
+  const binaries: File[] = [];
+  const textFiles: File[] = [];
+  for (const file of uploads) {
+    if (classifyPath(file.name).format === "base64") binaries.push(file);
+    else textFiles.push(file);
+  }
+  const files = await Promise.all(
+    textFiles.map(async (file) => ({
+      fileName: file.name,
+      content: await file.text(),
+    })),
+  );
+  return { files, binaries, sourceMeta: { type: source } };
+}
+
+function projectColor(displayName: string) {
+  // Design palette assignment when the user doesn't pick: stable per name.
+  const nameHash = Array.from(displayName).reduce(
+    (sum, char) => sum + char.charCodeAt(0),
+    0,
+  );
+  return PROJECT_COLORS[nameHash % PROJECT_COLORS.length];
+}
+
+interface Submission {
+  source: Source;
+  color?: string;
+  name: string;
+  uploads: File[];
+  chosenExample?: Example;
+  creating: boolean;
+  setCreating: (value: boolean) => void;
+  onClose: () => void;
+}
+
+function useProjectSubmission({
+  name,
+  source,
+  uploads,
+  chosenExample,
+  color,
+  creating,
+  setCreating,
   onClose,
-}: NewProjectModalProps) => {
+}: Submission) {
   const createProject = useStoreActions(
     (actions) => actions.projects.createProject,
   );
@@ -56,6 +131,77 @@ const NewProjectModal = ({
     (actions) => actions.projects.importProject,
   );
   const writeFile = useStoreActions((actions) => actions.projects.writeFile);
+  const ui = useShellUI();
+  async function createFromSource() {
+    const contents = await projectContents(
+      source,
+      uploads,
+      chosenExample ?? ui.examples.examples[0],
+    );
+    if (!contents) {
+      ui.notify.error({ message: "Pick an example first." });
+      setCreating(false);
+      return;
+    }
+    const { files, binaries, inputScript, sourceMeta } = contents;
+    const displayName =
+      name.trim() ||
+      (source === "example" && chosenExample
+        ? chosenExample.title
+        : "Untitled project");
+
+    await createProject({
+      displayName,
+      color: color ?? projectColor(displayName),
+      source: sourceMeta,
+      files,
+      inputScript,
+    });
+    // Binary uploads can't ride through createProject (string contents
+    // only); write them into the now-active project directly.
+    for (const file of binaries) {
+      await writeFile({
+        path: file.name,
+        content: new Uint8Array(await file.arrayBuffer()),
+      });
+    }
+    onClose();
+  }
+
+  const create = async () => {
+    if (creating) {
+      return;
+    }
+    setCreating(true);
+    try {
+      const zipUpload = uploadedArchive(source, uploads);
+      if (zipUpload) {
+        await importProject({
+          zip: new Uint8Array(await zipUpload.arrayBuffer()),
+          displayName: name.trim() || undefined,
+          color,
+        });
+        onClose();
+        return;
+      }
+      await createFromSource();
+    } catch (error) {
+      ui.notify.error({
+        message: "Could not create the project",
+        description: error instanceof Error ? error.message : String(error),
+      });
+      setCreating(false);
+    }
+  };
+
+  return create;
+}
+
+const NewProjectModal = ({
+  open,
+  initialExampleId,
+  onClose,
+}: NewProjectModalProps) => {
   const ui = useShellUI();
   const examples = ui.examples.examples;
 
@@ -88,102 +234,16 @@ const NewProjectModal = ({
 
   const folder = slugify(name.trim() || "untitled-project");
 
-  const create = async () => {
-    if (creating) {
-      return;
-    }
-    setCreating(true);
-    try {
-      // A single .zip upload is an import: unpack it as a whole project
-      // (an exported project's .atomify/project.json supplies defaults;
-      // the name field above wins).
-      const zipUpload =
-        source === "upload" &&
-        uploads.length === 1 &&
-        uploads[0].name.toLowerCase().endsWith(".zip")
-          ? uploads[0]
-          : null;
-      if (zipUpload) {
-        await importProject({
-          zip: new Uint8Array(await zipUpload.arrayBuffer()),
-          displayName: name.trim() || undefined,
-          color,
-        });
-        onClose();
-        return;
-      }
-
-      let files: NewProjectFile[] = [];
-      let inputScript: string | undefined;
-      let sourceMeta: {
-        type: "blank" | "upload" | "example";
-        exampleId?: string;
-      } = {
-        type: "blank",
-      };
-      let binaries: File[] = [];
-
-      if (source === "example") {
-        const example = chosenExample ?? examples[0];
-        if (!example) {
-          ui.notify.error({ message: "Pick an example first." });
-          setCreating(false);
-          return;
-        }
-        files = exampleProjectFiles(example);
-        inputScript = example.inputScript;
-        sourceMeta = { type: "example", exampleId: example.id };
-      } else if (source === "upload") {
-        const textFiles = uploads.filter(
-          (file) => classifyPath(file.name).format !== "base64",
-        );
-        binaries = uploads.filter(
-          (file) => classifyPath(file.name).format === "base64",
-        );
-        files = await Promise.all(
-          textFiles.map(async (file) => ({
-            fileName: file.name,
-            content: await file.text(),
-          })),
-        );
-        sourceMeta = { type: "upload" };
-      }
-
-      const displayName =
-        name.trim() ||
-        (source === "example" && chosenExample
-          ? chosenExample.title
-          : "Untitled project");
-
-      // Design palette assignment when the user doesn't pick: stable per name.
-      const nameHash = Array.from(displayName).reduce(
-        (sum, char) => sum + char.charCodeAt(0),
-        0,
-      );
-      await createProject({
-        displayName,
-        color: color ?? PROJECT_COLORS[nameHash % PROJECT_COLORS.length],
-        source: sourceMeta,
-        files,
-        inputScript,
-      });
-      // Binary uploads can't ride through createProject (string contents
-      // only); write them into the now-active project directly.
-      for (const file of binaries) {
-        await writeFile({
-          path: file.name,
-          content: new Uint8Array(await file.arrayBuffer()),
-        });
-      }
-      onClose();
-    } catch (error) {
-      ui.notify.error({
-        message: "Could not create the project",
-        description: error instanceof Error ? error.message : String(error),
-      });
-      setCreating(false);
-    }
-  };
+  const create = useProjectSubmission({
+    name,
+    source,
+    uploads,
+    chosenExample,
+    color,
+    creating,
+    setCreating,
+    onClose,
+  });
 
   return (
     <ModalShell
