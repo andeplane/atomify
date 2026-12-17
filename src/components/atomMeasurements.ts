@@ -75,41 +75,52 @@ const updateTimeSeries = (
   };
 };
 
+function distance(left: AtomData, right: AtomData) {
+  return {
+    left: left.atomId,
+    right: right.atomId,
+    plotKey: getCanonicalDistanceKey([left.atomId, right.atomId]),
+    value: calculateDistance(left.position, right.position),
+  };
+}
+
+function angle(vertex: AtomData, left: AtomData, right: AtomData) {
+  return {
+    left: left.atomId,
+    vertex: vertex.atomId,
+    right: right.atomId,
+    plotKey: getCanonicalAngleKey(vertex.atomId, [left.atomId, right.atomId]),
+    value: calculateAngle(left.position, vertex.position, right.position),
+  };
+}
+
+/** Keep the selection order for labels, and use canonical IDs for the corresponding plot history. */
+export function measurementsFor(atoms: AtomData[]) {
+  const [a, b, c] = atoms;
+  if (!a || !b) return { distances: [], angles: [] };
+  const distances = [distance(a, b)];
+  if (!c) return { distances, angles: [] };
+  distances.push(distance(b, c), distance(a, c));
+  return {
+    distances,
+    angles: [angle(a, b, c), angle(b, a, c), angle(c, a, b)],
+  };
+}
+
 /** Append each pair once and record the angle at each vertex of a triple. */
 export function recordMeasurements(
   previous: TimeSeriesData,
   atoms: AtomData[],
   timestep: number,
 ) {
-  const [a, b, c] = atoms;
-  if (!a || !b) return previous;
-
+  const { distances, angles } = measurementsFor(atoms);
+  if (!distances.length) return previous;
   const updated = { ...previous };
-  function distance(left: AtomData, right: AtomData) {
-    updateTimeSeries(
-      updated,
-      getCanonicalDistanceKey([left.atomId, right.atomId]),
-      calculateDistance(left.position, right.position),
-      ["Time", "Distance"],
-      timestep,
-    );
+  for (const { plotKey, value } of distances) {
+    updateTimeSeries(updated, plotKey, value, ["Time", "Distance"], timestep);
   }
-  function angle(vertex: AtomData, left: AtomData, right: AtomData) {
-    updateTimeSeries(
-      updated,
-      getCanonicalAngleKey(vertex.atomId, [left.atomId, right.atomId]),
-      calculateAngle(left.position, vertex.position, right.position),
-      ["Time", "Angle"],
-      timestep,
-    );
-  }
-  distance(a, b);
-  if (c) {
-    distance(b, c);
-    distance(a, c);
-    angle(a, b, c);
-    angle(b, a, c);
-    angle(c, a, b);
+  for (const { plotKey, value } of angles) {
+    updateTimeSeries(updated, plotKey, value, ["Time", "Angle"], timestep);
   }
   return updated;
 }

@@ -130,6 +130,21 @@ describe("buildCommandPreview", () => {
     ).toBe("lmp -in in.melt -var T 1.5");
   });
 
+  it("keeps zero overrides and omits unchanged or invalid values in both outputs", () => {
+    const variables = [T, L, thickness];
+    const drafts = draftsFor(...variables);
+    drafts.T.value = "0";
+    drafts.L.value = "15.00";
+    drafts.thickness.value = "Infinity";
+    expect(buildRunPlan(variables, drafts, 1).runs).toEqual([{ T: 0 }]);
+    expect(
+      buildCommandPreview("in.melt", variables, drafts, {
+        enabled: false,
+        threads: 4,
+      }),
+    ).toBe("lmp -in in.melt -var T 0");
+  });
+
   it("renders sweep ranges and the KOKKOS suffix", () => {
     const drafts = draftsFor(T);
     drafts.T = { mode: "sweep", value: "3", from: "1", to: "3", steps: "5" };

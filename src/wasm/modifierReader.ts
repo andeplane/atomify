@@ -197,13 +197,7 @@ export class ModifierReader {
       isPerAtom: snap?.isPerAtom ?? info.isPerAtom,
       hasScalar: snap?.hasScalar ?? info.hasScalar,
       clearPerSync: snap?.clearPerSync ?? info.clearPerSync,
-      ...modifierAxisLabels(
-        info.category,
-        info.style,
-        snap?.xLabel ?? info.xLabel,
-        snap?.yLabel ?? info.yLabel,
-        this.unitStyle,
-      ),
+      ...modifierAxisLabels(info, this.unitStyle, snap),
       scalar: snap?.scalar ?? 0,
       series,
     };

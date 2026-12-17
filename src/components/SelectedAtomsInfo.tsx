@@ -5,10 +5,7 @@ import { useMemo, useState, useEffect, useRef } from "react";
 import {
   type AtomData,
   type TimeSeriesData,
-  calculateAngle,
-  calculateDistance,
-  getCanonicalAngleKey,
-  getCanonicalDistanceKey,
+  measurementsFor,
   recordMeasurements,
 } from "./atomMeasurements";
 import Figure from "./Figure";
@@ -94,6 +91,84 @@ const MeasurementRow = ({
     </div>
   );
 };
+
+const getPlotName = (key: string): string => {
+  if (key.startsWith("distance-")) {
+    const ids = key.replace("distance-", "").split("-");
+    return `Distance ${ids[0]}-${ids[1]}`;
+  } else if (key.startsWith("angle-")) {
+    const ids = key.replace("angle-", "").split("-");
+    return `Angle ${ids[0]}-${ids[1]}-${ids[2]}`;
+  }
+  return key;
+};
+
+function SelectionGeometry({
+  atoms,
+  lengthUnit,
+  timeSeriesData,
+  onPlotClick,
+}: Pick<MeasurementRowProps, "timeSeriesData" | "onPlotClick"> & {
+  atoms: AtomData[];
+  lengthUnit: string;
+}) {
+  const { distances, angles } = measurementsFor(atoms);
+  if (!distances.length) return null;
+
+  const rows = distances.map(({ left, right, value, plotKey }, index) => (
+    <MeasurementRow
+      key={index}
+      label={distances.length === 1 ? "Distance" : `d(${left}-${right})`}
+      value={value.toFixed(3)}
+      unit={lengthUnit}
+      plotKey={plotKey}
+      timeSeriesData={timeSeriesData}
+      onPlotClick={onPlotClick}
+    />
+  ));
+
+  return (
+    <div
+      style={{
+        marginTop: "10px",
+        paddingTop: "10px",
+        borderTop: "1px solid rgba(255, 255, 255, 0.2)",
+      }}
+    >
+      <div
+        style={{
+          fontWeight: "bold",
+          fontSize: "12px",
+          marginBottom: "5px",
+        }}
+      >
+        Geometry
+      </div>
+      {angles.length === 0 ? (
+        rows
+      ) : (
+        <>
+          <div style={{ fontFamily: "monospace", fontSize: "11px" }}>
+            {rows}
+          </div>
+          <div style={{ marginTop: "5px" }}>
+            {angles.map(({ left, vertex, right, value, plotKey }, index) => (
+              <MeasurementRow
+                key={index}
+                label={`∠${left}-${vertex}-${right}`}
+                value={value.toFixed(1)}
+                unit="°"
+                plotKey={plotKey}
+                timeSeriesData={timeSeriesData}
+                onPlotClick={onPlotClick}
+              />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 function useResetMeasurements(
   selectedAtoms: Set<number>,
@@ -225,177 +300,12 @@ const SelectedAtomsInfo = ({
         </div>
       )}
 
-      {/* Distance for 2 atoms */}
-      {atomData.length === 2 &&
-        (() => {
-          const distanceKey = getCanonicalDistanceKey([
-            atomData[0].atomId,
-            atomData[1].atomId,
-          ]);
-          const distance = calculateDistance(
-            atomData[0].position,
-            atomData[1].position,
-          );
-
-          return (
-            <div
-              style={{
-                marginTop: "10px",
-                paddingTop: "10px",
-                borderTop: "1px solid rgba(255, 255, 255, 0.2)",
-              }}
-            >
-              <div
-                style={{
-                  fontWeight: "bold",
-                  fontSize: "12px",
-                  marginBottom: "5px",
-                }}
-              >
-                Geometry
-              </div>
-              <MeasurementRow
-                label="Distance"
-                value={distance.toFixed(3)}
-                unit={lengthUnit}
-                plotKey={distanceKey}
-                timeSeriesData={timeSeriesData}
-                onPlotClick={setVisiblePlot}
-              />
-            </div>
-          );
-        })()}
-
-      {/* Distances and angles for 3 atoms */}
-      {atomData.length === 3 &&
-        (() => {
-          const distanceMeasurements = [
-            {
-              label: `d(${atomData[0].atomId}-${atomData[1].atomId})`,
-              value: calculateDistance(
-                atomData[0].position,
-                atomData[1].position,
-              ).toFixed(3),
-              unit: lengthUnit,
-              plotKey: getCanonicalDistanceKey([
-                atomData[0].atomId,
-                atomData[1].atomId,
-              ]),
-            },
-            {
-              label: `d(${atomData[1].atomId}-${atomData[2].atomId})`,
-              value: calculateDistance(
-                atomData[1].position,
-                atomData[2].position,
-              ).toFixed(3),
-              unit: lengthUnit,
-              plotKey: getCanonicalDistanceKey([
-                atomData[1].atomId,
-                atomData[2].atomId,
-              ]),
-            },
-            {
-              label: `d(${atomData[0].atomId}-${atomData[2].atomId})`,
-              value: calculateDistance(
-                atomData[0].position,
-                atomData[2].position,
-              ).toFixed(3),
-              unit: lengthUnit,
-              plotKey: getCanonicalDistanceKey([
-                atomData[0].atomId,
-                atomData[2].atomId,
-              ]),
-            },
-          ];
-
-          const angleMeasurements = [
-            {
-              label: `∠${atomData[1].atomId}-${atomData[0].atomId}-${atomData[2].atomId}`,
-              value: calculateAngle(
-                atomData[1].position,
-                atomData[0].position,
-                atomData[2].position,
-              ).toFixed(1),
-              unit: "°",
-              plotKey: getCanonicalAngleKey(atomData[0].atomId, [
-                atomData[1].atomId,
-                atomData[2].atomId,
-              ]),
-            },
-            {
-              label: `∠${atomData[0].atomId}-${atomData[1].atomId}-${atomData[2].atomId}`,
-              value: calculateAngle(
-                atomData[0].position,
-                atomData[1].position,
-                atomData[2].position,
-              ).toFixed(1),
-              unit: "°",
-              plotKey: getCanonicalAngleKey(atomData[1].atomId, [
-                atomData[0].atomId,
-                atomData[2].atomId,
-              ]),
-            },
-            {
-              label: `∠${atomData[0].atomId}-${atomData[2].atomId}-${atomData[1].atomId}`,
-              value: calculateAngle(
-                atomData[0].position,
-                atomData[2].position,
-                atomData[1].position,
-              ).toFixed(1),
-              unit: "°",
-              plotKey: getCanonicalAngleKey(atomData[2].atomId, [
-                atomData[0].atomId,
-                atomData[1].atomId,
-              ]),
-            },
-          ];
-
-          return (
-            <div
-              style={{
-                marginTop: "10px",
-                paddingTop: "10px",
-                borderTop: "1px solid rgba(255, 255, 255, 0.2)",
-              }}
-            >
-              <div
-                style={{
-                  fontWeight: "bold",
-                  fontSize: "12px",
-                  marginBottom: "5px",
-                }}
-              >
-                Geometry
-              </div>
-              <div style={{ fontFamily: "monospace", fontSize: "11px" }}>
-                {distanceMeasurements.map((measurement, idx) => (
-                  <MeasurementRow
-                    key={idx}
-                    label={measurement.label}
-                    value={measurement.value}
-                    unit={measurement.unit}
-                    plotKey={measurement.plotKey}
-                    timeSeriesData={timeSeriesData}
-                    onPlotClick={setVisiblePlot}
-                  />
-                ))}
-              </div>
-              <div style={{ marginTop: "5px" }}>
-                {angleMeasurements.map((measurement, idx) => (
-                  <MeasurementRow
-                    key={idx}
-                    label={measurement.label}
-                    value={measurement.value}
-                    unit={measurement.unit}
-                    plotKey={measurement.plotKey}
-                    timeSeriesData={timeSeriesData}
-                    onPlotClick={setVisiblePlot}
-                  />
-                ))}
-              </div>
-            </div>
-          );
-        })()}
+      <SelectionGeometry
+        atoms={atomData}
+        lengthUnit={lengthUnit}
+        timeSeriesData={timeSeriesData}
+        onPlotClick={setVisiblePlot}
+      />
 
       <Button
         size="small"
@@ -418,34 +328,19 @@ const SelectedAtomsInfo = ({
       </div>
 
       {/* Plot modals */}
-      {visiblePlot &&
-        timeSeriesData[visiblePlot] &&
-        (() => {
-          const getPlotName = (key: string): string => {
-            if (key.startsWith("distance-")) {
-              const ids = key.replace("distance-", "").split("-");
-              return `Distance ${ids[0]}-${ids[1]}`;
-            } else if (key.startsWith("angle-")) {
-              const ids = key.replace("angle-", "").split("-");
-              return `Angle ${ids[0]}-${ids[1]}-${ids[2]}`;
-            }
-            return key;
-          };
-
-          return (
-            <Figure
-              plotData={{
-                data1D: timeSeriesData[visiblePlot],
-                xLabel: "Timestep",
-                yLabel: visiblePlot.startsWith("distance")
-                  ? `Distance (${lengthUnit})`
-                  : "Angle (°)",
-                name: getPlotName(visiblePlot),
-              }}
-              onClose={() => setVisiblePlot(null)}
-            />
-          );
-        })()}
+      {visiblePlot && timeSeriesData[visiblePlot] && (
+        <Figure
+          plotData={{
+            data1D: timeSeriesData[visiblePlot],
+            xLabel: "Timestep",
+            yLabel: visiblePlot.startsWith("distance")
+              ? `Distance (${lengthUnit})`
+              : "Angle (°)",
+            name: getPlotName(visiblePlot),
+          }}
+          onClose={() => setVisiblePlot(null)}
+        />
+      )}
     </div>
   );
 };

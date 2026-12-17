@@ -48,6 +48,27 @@ export interface RunPlan {
   cta: string;
 }
 
+/** The command preview and queued runs must agree on which fixed values change the script. */
+function changedValue(variable: ScriptVariable, draft: VarDraft) {
+  const value = Number(draft.value);
+  return Number.isFinite(value) && value !== variable.value ? value : undefined;
+}
+
+function fixedOverrides(variables: ScriptVariable[], drafts: VarDrafts) {
+  const overrides: Record<string, number> = {};
+  for (const variable of variables) {
+    const draft = drafts[variable.name];
+    if (!draft || draft.mode !== "fixed") {
+      continue;
+    }
+    const value = changedValue(variable, draft);
+    if (value !== undefined) {
+      overrides[variable.name] = value;
+    }
+  }
+  return overrides;
+}
+
 export function buildRunPlan(
   variables: ScriptVariable[],
   drafts: VarDrafts,
@@ -57,21 +78,9 @@ export function buildRunPlan(
     (variable) => drafts[variable.name]?.mode === "sweep",
   );
 
-  const base: Record<string, number> = {};
-  for (const variable of variables) {
-    const draft = drafts[variable.name];
-    if (!draft || draft.mode !== "fixed") {
-      continue;
-    }
-    const value = Number(draft.value);
-    if (Number.isFinite(value) && value !== variable.value) {
-      base[variable.name] = value;
-    }
-  }
-
   // Cartesian product; iterating swept variables in order makes the first
   // one vary slowest (design: T = 1.0, 1.0, 1.5, 1.5 …).
-  let runs: Record<string, number>[] = [{ ...base }];
+  let runs = [fixedOverrides(variables, drafts)];
   for (const variable of swept) {
     const values = sweepValues(drafts[variable.name]);
     if (values.length === 0) {
@@ -125,8 +134,8 @@ export function buildCommandPreview(
         `-var ${variable.name} {${fmt(Number(draft.from))} … ${fmt(Number(draft.to))}}`,
       );
     } else {
-      const value = Number(draft.value);
-      if (Number.isFinite(value) && value !== variable.value) {
+      const value = changedValue(variable, draft);
+      if (value !== undefined) {
         parts.push(`-var ${variable.name} ${fmt(value)}`);
       }
     }

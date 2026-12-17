@@ -268,129 +268,19 @@ function NewRunModal({
               </button>
             </div>
 
-            <label
-              style={{
-                display: "block",
-                fontSize: 13,
-                fontWeight: 600,
-                color: "var(--text)",
-                marginBottom: 4,
-              }}
-            >
-              Parameters
-            </label>
-            <div
-              style={{
-                fontSize: 12,
-                color: "var(--text-3)",
-                lineHeight: 1.5,
-                marginBottom: 6,
-              }}
-            >
-              Every{" "}
-              <span style={{ fontFamily: MONO, color: "var(--text-2)" }}>
-                variable
-              </span>{" "}
-              set to a plain number in the input script appears here (derived
-              expressions recompute automatically). An override replaces the
-              variable&apos;s definition line in the copy of the script each run
-              executes — your script itself never changes. To add or remove one,{" "}
-              <span
-                onClick={onGoToFiles}
-                style={{
-                  color: "var(--accent)",
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                }}
-              >
-                edit the script
-              </span>
-              .
-            </div>
-
-            {loadingScript && (
-              <div
-                style={{
-                  padding: "10px 0",
-                  fontSize: 12.5,
-                  color: "var(--text-3)",
-                }}
-              >
-                Reading script…
-              </div>
-            )}
-            {!loadingScript && variables.length === 0 && (
-              <div
-                style={{
-                  padding: "10px 0",
-                  fontSize: 12.5,
-                  color: "var(--text-3)",
-                }}
-              >
-                No overridable variables found — the run uses the script as-is.
-              </div>
-            )}
-            {variables.map((variable) => {
-              const draft = drafts[variable.name];
-              if (!draft) {
-                return null;
-              }
-              return (
-                <NewRunParameterRow
-                  key={variable.name}
-                  variable={variable}
-                  draft={draft}
-                  updateDraft={updateDraft}
-                />
-              );
-            })}
-
-            <div
-              style={{
-                marginTop: 14,
-                padding: "12px 14px",
-                borderRadius: 11,
-                border: "1px solid var(--border)",
-                background: "var(--surface-2)",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <div style={{ flex: 1 }}>
-                  <div
-                    style={{
-                      fontSize: 13,
-                      fontWeight: 600,
-                      color: "var(--text)",
-                    }}
-                  >
-                    Multithreading
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 11.5,
-                      color: "var(--text-3)",
-                      marginTop: 2,
-                    }}
-                  >
-                    {multithreadingAvailable
-                      ? `Runs LAMMPS with KOKKOS acceleration (×${threads} threads)`
-                      : "Not available in this browser. Simulations run on a single thread."}
-                  </div>
-                </div>
-                <div style={{ opacity: multithreadingAvailable ? 1 : 0.5 }}>
-                  <ToggleSwitch
-                    on={useKokkos}
-                    onToggle={() => setKokkos((value) => !value)}
-                    disabled={!multithreadingAvailable}
-                    data-testid="kokkos-toggle"
-                  />
-                </div>
-              </div>
-              {/* Deviation from the design mock: no per-run thread picker.
-                  The engine's Kokkos thread pool is fixed at engine load
-                  (KOKKOS_THREADS = 4), so a picker here could not take
-                  effect. */}
-            </div>
+            <RunParameters
+              variables={variables}
+              drafts={drafts}
+              updateDraft={updateDraft}
+              loadingScript={loadingScript}
+              onGoToFiles={onGoToFiles}
+            />
+            <MultithreadingControl
+              multithreadingAvailable={multithreadingAvailable}
+              useKokkos={useKokkos}
+              threads={threads}
+              onToggle={() => setKokkos((value) => !value)}
+            />
 
             <div
               data-testid="run-command-preview"
@@ -445,6 +335,162 @@ function NewRunModal({
         )}
       </div>
     </ModalShell>
+  );
+}
+
+function RunParameters({
+  variables,
+  drafts,
+  updateDraft,
+  loadingScript,
+  onGoToFiles,
+}: {
+  variables: ScriptVariable[];
+  drafts: VarDrafts;
+  updateDraft: (name: string, patch: Partial<VarDrafts[string]>) => void;
+  loadingScript: boolean;
+  onGoToFiles: () => void;
+}) {
+  return (
+    <>
+      <label
+        style={{
+          display: "block",
+          fontSize: 13,
+          fontWeight: 600,
+          color: "var(--text)",
+          marginBottom: 4,
+        }}
+      >
+        Parameters
+      </label>
+      <div
+        style={{
+          fontSize: 12,
+          color: "var(--text-3)",
+          lineHeight: 1.5,
+          marginBottom: 6,
+        }}
+      >
+        Every{" "}
+        <span style={{ fontFamily: MONO, color: "var(--text-2)" }}>
+          variable
+        </span>{" "}
+        set to a plain number in the input script appears here (derived
+        expressions recompute automatically). An override replaces the
+        variable&apos;s definition line in the copy of the script each run
+        executes — your script itself never changes. To add or remove one,{" "}
+        <span
+          onClick={onGoToFiles}
+          style={{
+            color: "var(--accent)",
+            cursor: "pointer",
+            fontFamily: "inherit",
+          }}
+        >
+          edit the script
+        </span>
+        .
+      </div>
+
+      {loadingScript && (
+        <div
+          style={{
+            padding: "10px 0",
+            fontSize: 12.5,
+            color: "var(--text-3)",
+          }}
+        >
+          Reading script…
+        </div>
+      )}
+      {!loadingScript && variables.length === 0 && (
+        <div
+          style={{
+            padding: "10px 0",
+            fontSize: 12.5,
+            color: "var(--text-3)",
+          }}
+        >
+          No overridable variables found — the run uses the script as-is.
+        </div>
+      )}
+      {variables.map((variable) => {
+        const draft = drafts[variable.name];
+        if (!draft) {
+          return null;
+        }
+        return (
+          <NewRunParameterRow
+            key={variable.name}
+            variable={variable}
+            draft={draft}
+            updateDraft={updateDraft}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+function MultithreadingControl({
+  multithreadingAvailable,
+  useKokkos,
+  threads,
+  onToggle,
+}: {
+  multithreadingAvailable: boolean;
+  useKokkos: boolean;
+  threads: number;
+  onToggle: () => void;
+}) {
+  return (
+    <div
+      style={{
+        marginTop: 14,
+        padding: "12px 14px",
+        borderRadius: 11,
+        border: "1px solid var(--border)",
+        background: "var(--surface-2)",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div style={{ flex: 1 }}>
+          <div
+            style={{
+              fontSize: 13,
+              fontWeight: 600,
+              color: "var(--text)",
+            }}
+          >
+            Multithreading
+          </div>
+          <div
+            style={{
+              fontSize: 11.5,
+              color: "var(--text-3)",
+              marginTop: 2,
+            }}
+          >
+            {multithreadingAvailable
+              ? `Runs LAMMPS with KOKKOS acceleration (×${threads} threads)`
+              : "Not available in this browser. Simulations run on a single thread."}
+          </div>
+        </div>
+        <div style={{ opacity: multithreadingAvailable ? 1 : 0.5 }}>
+          <ToggleSwitch
+            on={useKokkos}
+            onToggle={onToggle}
+            disabled={!multithreadingAvailable}
+            data-testid="kokkos-toggle"
+          />
+        </div>
+      </div>
+      {/* Deviation from the design mock: no per-run thread picker.
+                  The engine's Kokkos thread pool is fixed at engine load
+                  (KOKKOS_THREADS = 4), so a picker here could not take
+                  effect. */}
+    </div>
   );
 }
 
