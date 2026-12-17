@@ -12,40 +12,112 @@ describe("LAMMPS axis units", () => {
     expect(parseUnitStyle("Unit style : unknown")).toBeUndefined();
   });
   it("distinguishes pressure and time in real, metal, and reduced units", () => {
-    expect(labels("compute", "pressure", "Time", "Pressure", "real")).toEqual({
+    expect(
+      labels(
+        {
+          category: "compute",
+          style: "pressure",
+          xLabel: "Time",
+          yLabel: "Pressure",
+        },
+        "real",
+      ),
+    ).toEqual({
       xLabel: "Time (fs)",
       yLabel: "Pressure (atm)",
     });
-    expect(labels("compute", "pressure", "Time", "Pressure", "metal")).toEqual({
+    expect(
+      labels(
+        {
+          category: "compute",
+          style: "pressure",
+          xLabel: "Time",
+          yLabel: "Pressure",
+        },
+        "metal",
+      ),
+    ).toEqual({
       xLabel: "Time (ps)",
       yLabel: "Pressure (bar)",
     });
-    expect(labels("compute", "temp", "Time", "Value", "lj").yLabel).toBe(
-      "Temperature (reduced LJ)",
-    );
+    expect(
+      labels(
+        { category: "compute", style: "temp", xLabel: "Time", yLabel: "Value" },
+        "lj",
+      ).yLabel,
+    ).toBe("Temperature (reduced LJ)");
   });
   it("uses distance for RDF and squared dimensions for correlation plots", () => {
-    expect(labels("compute", "rdf", "r", "RDF", "si")).toEqual({
+    expect(
+      labels(
+        { category: "compute", style: "rdf", xLabel: "r", yLabel: "RDF" },
+        "si",
+      ),
+    ).toEqual({
       xLabel: "r (m)",
       yLabel: "RDF (dimensionless)",
     });
-    expect(labels("compute", "msd", "Time", "MSD", "nano").yLabel).toBe(
-      "Mean square displacement (nm²)",
-    );
-    expect(labels("compute", "vacf", "Time", "VACF", "electron").yLabel).toBe(
-      "VACF ((Bohr/atomic time unit)²)",
-    );
+    expect(
+      labels(
+        { category: "compute", style: "msd", xLabel: "Time", yLabel: "MSD" },
+        "nano",
+      ).yLabel,
+    ).toBe("Mean square displacement (nm²)");
+    expect(
+      labels(
+        { category: "compute", style: "vacf", xLabel: "Time", yLabel: "VACF" },
+        "electron",
+      ).yLabel,
+    ).toBe("VACF ((Bohr/atomic time unit)²)");
+  });
+  it("uses available frame labels and falls back to each descriptor independently", () => {
+    const info = {
+      category: "compute",
+      style: "rdf",
+      xLabel: "r",
+      yLabel: "g(r)",
+    };
+    expect(labels(info, "metal", { xLabel: "distance" })).toEqual({
+      xLabel: "distance (Å)",
+      yLabel: "g(r) (dimensionless)",
+    });
+    expect(labels(info, "si", { yLabel: "" })).toEqual({
+      xLabel: "r (m)",
+      yLabel: " (dimensionless)",
+    });
+    expect(labels(info, "si", null)).toEqual(labels(info, "si"));
   });
   it("does not invent dimensions for user expressions or unavailable metadata", () => {
     expect(
-      labels("variable", "equal", "Time", "Value", "real").yLabel,
+      labels(
+        {
+          category: "variable",
+          style: "equal",
+          xLabel: "Time",
+          yLabel: "Value",
+        },
+        "real",
+      ).yLabel,
     ).toContain("user-defined units");
     expect(
-      labels("compute", "custom", "Time", "Value", "real").yLabel,
+      labels(
+        {
+          category: "compute",
+          style: "custom",
+          xLabel: "Time",
+          yLabel: "Value",
+        },
+        "real",
+      ).yLabel,
     ).toContain("compute-defined units");
-    expect(labels("compute", "temp", "Time", "Value").yLabel).toBe(
-      "Temperature (simulation units)",
-    );
+    expect(
+      labels({
+        category: "compute",
+        style: "temp",
+        xLabel: "Time",
+        yLabel: "Value",
+      }).yLabel,
+    ).toBe("Temperature (simulation units)");
     expect(Object.keys(UNIT_SYSTEMS)).toHaveLength(8);
   });
 });
